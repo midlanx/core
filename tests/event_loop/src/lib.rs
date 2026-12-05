@@ -1,4 +1,4 @@
-//! #18: el bucle de eventos de una app sobre `midland-kernel`, contra el kernel real.
+//! #18: el bucle de eventos de una app sobre `midlanx-core`, contra el kernel real.
 //!
 //! Un `Epoll` que junta las dos fuentes de una app: el `EventFd` del ritmo de frames (ADR 0003
 //! §4) y un `InputDevice` (un teclado virtual de uinput, tomado con grab para no tocar la
@@ -13,15 +13,15 @@
 //! Sale 0 si pasa, 77 si no hay `/dev/uinput` o permiso, 1 si algo falla.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::fmt::Write;
-use midland_kernel::epoll::{Epoll, Event};
-use midland_kernel::event_fd::EventFd;
-use midland_kernel::input::{InputDevice, InputState};
-use midland_kernel::time::{monotonic_us, sleep_ms, thread_cpu_ns};
-use midland_kernel::uinput::{Builder, VirtualDevice};
-use midland_kernel::{errno, Errno};
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::event_fd::EventFd;
+use midlanx_core::input::{InputDevice, InputState};
+use midlanx_core::time::{monotonic_us, sleep_ms, thread_cpu_ns};
+use midlanx_core::uinput::{Builder, VirtualDevice};
+use midlanx_core::{errno, Errno};
 use midland_uapi::consts::*;
 use midland_uapi::raw;
 use midland_uapi::types::input_id;
@@ -99,7 +99,7 @@ impl core::fmt::Display for En {
     }
 }
 
-fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midland_kernel::Result<InputDevice> {
+fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midlanx_core::Result<InputDevice> {
     let mut buf = [0u8; 64];
     loop {
         match ud.event_node(&mut buf) {
@@ -126,12 +126,12 @@ fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midland_kernel::Result<
     }
 }
 
-fn report(ud: &VirtualDevice, ty: u32, code: u32, value: i32) -> midland_kernel::Result<()> {
+fn report(ud: &VirtualDevice, ty: u32, code: u32, value: i32) -> midlanx_core::Result<()> {
     ud.emit(ty, code, value)?;
     ud.emit(EV_SYN, SYN_REPORT, 0)
 }
 
-fn keyboard() -> midland_kernel::Result<VirtualDevice> {
+fn keyboard() -> midlanx_core::Result<VirtualDevice> {
     let b = Builder::open()?;
     b.event(EV_SYN)?.event(EV_KEY)?;
     for k in 1..=31 {

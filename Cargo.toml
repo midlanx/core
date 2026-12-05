@@ -1,33 +1,40 @@
-# midland-kernel y sus pruebas contra el kernel real (tests/), para el target propio x86_64-unknown-linux-midland
-# (.cargo/config.toml): compilar con RUSTC_BOOTSTRAP=1. Las dependencias de midland2 van por git a GitLab; en el
-# árbol ~/midland2, el [patch] de ~/midland2/.cargo/config.toml las toma de la carpeta.
+# midlanx-core y sus pruebas contra el kernel real (tests/), para el target propio x86_64-unknown-linux-midland
+# (.cargo/config.toml): compilar con RUSTC_BOOTSTRAP=1. Las pruebas del malloc (tests/alloc/) tienen su propio
+# workspace: definen su #[global_allocator] y su #[panic_handler], y acá la feature rt se prende para todos.
 [package]
-name = "midland-kernel"
-version = "0.1.0"
+name = "midlanx-core"
+version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Los recursos del kernel con dueño (ADR 0003 §1), sobre midland-uapi generado"
+description = "Los recursos del kernel de Linux con dueño, el malloc de Midland y el runtime mínimo de Rust, no_std y sin libc, sobre midland-uapi"
 
 [lib]
 path = "src/lib.rs"
 
+[features]
+# El runtime del binario final: el malloc de Midland como #[global_allocator] y el #[panic_handler]. Sólo lo
+# prende el binario final, nunca una librería.
+rt = []
+# El malloc, variante verificada (RFC 0004 §6, para las pruebas): el free rápido también verifica el free doble.
+verificada = []
+# Para las pruebas del malloc en el host: los constructores de prueba de la lógica pura.
+logica = []
+
 [dependencies]
-midland-uapi.workspace = true
+midland-uapi = "0.1.0-rc.1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
 [workspace]
 resolver = "3"
 members = [".", "tests/input_decode", "tests/input_uinput", "tests/input_probe", "tests/kms_types_mem",
            "tests/kms_types_card0", "tests/event_loop", "tests/seqpacket", "tests/vdso_clock"]
+exclude = ["tests/alloc"]
 
 [workspace.dependencies]
-midland-uapi = { git = "https://gitlab.com/midland2/core/uapi.git", branch = "feat/poc" }
-midland-kernel = { path = "." }
-# Las pruebas enlazan el malloc y el panic handler de Midland. midland-rt trae, por alloc, a midland-kernel
-# por git: el [patch] de abajo hace que sea este mismo, también en un clon fuera del árbol.
-midland-rt = { git = "https://gitlab.com/midland2/core/rt.git", branch = "feat/poc" }
-
-[patch."https://gitlab.com/midland2/core/kernel.git"]
-midland-kernel = { path = "." }
+midland-uapi = "0.1.0-rc.1"
+midlanx-core = { path = ".", features = ["rt"] }
 
 [profile.dev]
 panic = "abort"

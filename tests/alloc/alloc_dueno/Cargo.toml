@@ -1,0 +1,16 @@
+[package]
+name = "alloc_dueno"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "RFC 0004, PoC: el allocator con dueño único (sin atomics sobre el estado), los free remotos como mensaje al dueño, una política por zona (Rust sin verificación, C con verificación) y el estado bajo protection keys. Sin libc"
+
+[[bin]]
+name = "alloc_dueno"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+midland-uapi.workspace = true
+midlanx-core.workspace = true
