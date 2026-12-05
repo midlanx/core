@@ -1,0 +1,16 @@
+[package]
+name = "malloc_midland"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "RFC 0004 §6: las pruebas del malloc de Midland (el módulo alloc de midlanx-core) como #[global_allocator], sin libc, cada una con su control"
+
+[[bin]]
+name = "malloc_midland"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+midland-uapi.workspace = true
+midlanx-core.workspace = true

@@ -1,17 +1,17 @@
-//! #17, parte A: `DmaBuf` y `SyncFile` de `midland-kernel` contra el kernel real, sin GPU y sin
+//! #17, parte A: `DmaBuf` y `SyncFile` de `midlanx-core` contra el kernel real, sin GPU y sin
 //! `card0`. Un dma-buf de memoria común por `/dev/udmabuf` (un memfd sellado), sus fences
 //! implícitas como `sync_file`, `merge`, `epoll` y el cierre al soltar.
 //!
 //! Sale 0 si pasa, 77 si no hay `/dev/udmabuf` o permiso, 1 si algo falla.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::fmt::Write;
-use midland_kernel::dma_buf::{Access, DmaBuf};
-use midland_kernel::epoll::{Epoll, Event};
-use midland_kernel::sync_file::{Status, SyncFile};
-use midland_kernel::{errno, Errno, OwnedFd};
+use midlanx_core::dma_buf::{Access, DmaBuf};
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::sync_file::{Status, SyncFile};
+use midlanx_core::{errno, Errno, OwnedFd};
 use midland_uapi::consts::*;
 use midland_uapi::ioctl::UDMABUF_CREATE;
 use midland_uapi::types::udmabuf_create;

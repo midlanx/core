@@ -3,10 +3,13 @@
 //! el número de syscall, el número de ioctl y el layout de cada struct vienen del kernel; acá se
 //! decide quién es dueño de qué y qué operación vale sobre cada tipo.
 //!
-//! `no_std`, sin `alloc`: nada de esto necesita heap. Los threads ([`thread`]) guardan su closure
+//! `no_std`. Fuera de [`alloc`] (el malloc de Midland) nada usa heap; [`rt`] (feature `rt`) lo pone como
+//! `#[global_allocator]` del binario final, con el `#[panic_handler]`. Los threads ([`thread`]) guardan su closure
 //! en la misma región de `mmap` que su pila y su TLS.
 #![no_std]
+#![feature(thread_local)]
 
+pub mod alloc;
 pub mod dir;
 pub mod dma_buf;
 pub mod drm;
@@ -16,6 +19,8 @@ pub mod input;
 pub mod inotify;
 pub mod mem;
 pub mod rseq;
+#[cfg(feature = "rt")]
+pub mod rt;
 pub mod seqpacket;
 pub mod sync;
 pub mod thread;

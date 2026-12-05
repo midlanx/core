@@ -1,4 +1,4 @@
-//! #17, parte B: `Card`, `DumbBuffer`, `GemHandle` y `Framebuffer` de `midland-kernel` contra el
+//! #17, parte B: `Card`, `DumbBuffer`, `GemHandle` y `Framebuffer` de `midlanx-core` contra el
 //! kernel real, con `card0`, sin presentar: ni commits, ni `SETCRTC`, ni `SET_MASTER`.
 //!
 //! Sólo corre con `--card0`. Abrir `card0` sin master lo vuelve master (`drm_auth.c:317-335`), y
@@ -7,12 +7,12 @@
 //! Uso: `kms_types_card0 [--card0]`. Sale 0 si pasa, 77 sin `--card0` o sin `card0`, 1 si falla.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::ffi::CStr;
 use core::fmt::Write;
-use midland_kernel::drm::{Card, FbPlane};
-use midland_kernel::{errno, Errno};
+use midlanx_core::drm::{Card, FbPlane};
+use midlanx_core::{errno, Errno};
 use midland_uapi::consts::*;
 use midland_uapi::ioctl::DRM_IOCTL_MODE_GETFB2;
 use midland_uapi::types::drm_mode_fb_cmd2;

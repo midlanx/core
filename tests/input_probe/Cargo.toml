@@ -3,13 +3,12 @@ name = "input_probe"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Oráculo (b) del ADR 0003 §6: la prueba de C tests/input/input_probe.c portada a Rust sobre midland-kernel"
+description = "Oráculo (b) del ADR 0003 §6: la prueba de C tests/input/input_probe.c portada a Rust sobre midlanx-core"
 
 [lib]
 path = "src/lib.rs"
 crate-type = ["staticlib"]
 
 [dependencies]
-midland-kernel.workspace = true
+midlanx-core.workspace = true
 midland-uapi.workspace = true
-midland-rt.workspace = true
