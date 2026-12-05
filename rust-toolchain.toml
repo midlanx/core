@@ -1,0 +1,9 @@
+# El toolchain de Rust de Midland, fijado: el target propio (x86_64-unknown-linux-midland) compila la std
+# desde el fuente y necesita rust-src de esta versión exacta. Con esto, el toolchain por defecto del usuario
+# (`rustup default`) no importa: dentro del repo, rustup usa éste. Las recetas que piden otro (el nightly de
+# malloc-logica, con `cargo +nightly-…`) lo siguen pidiendo explícito, y eso tiene prioridad.
+# Un repo que usa core (frameworks, plataforma, apps) enlaza este archivo en su raíz.
+[toolchain]
+channel = "1.98.1"
+components = ["rust-src"]
+profile = "minimal"

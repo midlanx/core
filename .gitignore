@@ -1,0 +1,106 @@
+# ─────────────────────────────────────────────────────────────
+# Midland — .gitignore
+# ─────────────────────────────────────────────────────────────
+
+# ── Kernel de Linux ──
+# /linux es un SUBMÓDULO: el repo versiona solo el hash del commit de referencia,
+# nunca el contenido. Se obtiene con 'just kernel'. No ignorar /linux acá:
+# git trata el submódulo como un gitlink y un ignore lo rompe.
+/vendor/linux/
+/third_party/linux/
+/kernel/linux/
+
+# Otros árboles de referencia externos
+/vendor/
+/third_party/
+!/vendor/.gitkeep
+!/third_party/.gitkeep
+
+# ── Rust ──
+target/
+**/*.rs.bk
+*.pdb
+Cargo.lock.bak
+
+# ── Meson / Ninja ──
+build/
+builddir/
+build-*/
+.ninja_deps
+.ninja_log
+*.ninja
+meson-logs/
+meson-info/
+meson-private/
+compile_commands.json
+
+# ── C / objetos / artefactos de link ──
+*.o
+*.a
+*.so
+*.so.*
+*.d
+*.lo
+*.la
+*.gcda
+*.gcno
+*.gcov
+*.su
+*.mod.c
+*.ko
+
+# ── Sanitizers / profiling / coverage ──
+*.profraw
+*.profdata
+lcov.info
+coverage/
+callgrind.out.*
+perf.data
+perf.data.old
+flamegraph.svg
+*.asan
+*.tsan
+*.msan
+
+# ── Benchmarks ──
+criterion/
+bench-results/
+
+# ── Swift ──
+.build/
+.swiftpm/
+Package.resolved
+
+# ── Toolchains / sysroots locales ──
+/toolchain/
+/sysroot/
+/.cargo/config.toml.local
+
+# ── Imágenes, rootfs, artefactos de arranque ──
+*.img
+*.qcow2
+*.iso
+*.initramfs
+*.cpio
+*.cpio.gz
+/rootfs/
+/out/
+/dist/
+
+# ── Editores / SO ──
+.DS_Store
+.idea/
+.vscode/
+!.vscode/settings.json
+*.swp
+*.swo
+*~
+.direnv/
+.envrc.local
+
+# ── Secretos ──
+.env
+.env.*
+!.env.example
+*.pem
+*.key

@@ -1,0 +1,15 @@
+[package]
+name = "event_loop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "#18: el bucle de eventos sobre midland-kernel (epoll + eventfd del frame + input), contra el kernel real"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+midland-kernel.workspace = true
+midland-uapi.workspace = true
+midland-rt.workspace = true

@@ -1,0 +1,37 @@
+# midland-kernel y sus pruebas contra el kernel real (tests/), para el target propio x86_64-unknown-linux-midland
+# (.cargo/config.toml): compilar con RUSTC_BOOTSTRAP=1. Las dependencias de midland2 van por git a GitLab; en el
+# árbol ~/midland2, el [patch] de ~/midland2/.cargo/config.toml las toma de la carpeta.
+[package]
+name = "midland-kernel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Los recursos del kernel con dueño (ADR 0003 §1), sobre midland-uapi generado"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+midland-uapi.workspace = true
+
+[workspace]
+resolver = "3"
+members = [".", "tests/input_decode", "tests/input_uinput", "tests/input_probe", "tests/kms_types_mem",
+           "tests/kms_types_card0", "tests/event_loop", "tests/seqpacket", "tests/vdso_clock"]
+
+[workspace.dependencies]
+midland-uapi = { git = "https://gitlab.com/midland2/core/uapi.git", branch = "feat/poc" }
+midland-kernel = { path = "." }
+# Las pruebas enlazan el malloc y el panic handler de Midland. midland-rt trae, por alloc, a midland-kernel
+# por git: el [patch] de abajo hace que sea este mismo, también en un clon fuera del árbol.
+midland-rt = { git = "https://gitlab.com/midland2/core/rt.git", branch = "feat/poc" }
+
+[patch."https://gitlab.com/midland2/core/kernel.git"]
+midland-kernel = { path = "." }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2

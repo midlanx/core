@@ -1,0 +1,15 @@
+[package]
+name = "input_decode"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Oráculo (b) del ADR 0003 §6: la prueba de C tests/input/input_decode.c portada a Rust sobre midland-kernel"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+midland-kernel.workspace = true
+midland-uapi.workspace = true
+midland-rt.workspace = true

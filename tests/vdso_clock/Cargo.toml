@@ -1,0 +1,15 @@
+[package]
+name = "vdso_clock"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "P1 del RAID del PoC: CLOCK_MONOTONIC por el vDSO, sin libc, contra el kernel real"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+midland-kernel.workspace = true
+midland-uapi.workspace = true
+midland-rt.workspace = true

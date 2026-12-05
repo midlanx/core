@@ -1,0 +1,9 @@
+# Target propio (ADR 0003 §6), una copia de core/uapi (`just check-igual-al-arbol` la compara). Un target JSON y
+# build-std son inestables en el rustc estable: hace falta RUSTC_BOOTSTRAP=1 en el entorno (cargo no lo toma de
+# acá). Las recetas del justfile lo ponen. Las rutas son relativas al directorio que contiene .cargo/.
+[build]
+target = "targets/x86_64-unknown-linux-midland.json"
+
+[unstable]
+build-std = ["core", "alloc"]
+json-target-spec = true
