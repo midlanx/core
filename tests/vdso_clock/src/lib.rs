@@ -1,7 +1,7 @@
 //! P1 del RAID del PoC: `CLOCK_MONOTONIC` por el vDSO, sin libc, contra el kernel real.
 //!
 //! Sin argumentos, la prueba:
-//!  1. el vDSO se encontró (`midland_kernel::vdso::source()`), y la función queda dentro del
+//!  1. el vDSO se encontró (`midlanx_core::vdso::source()`), y la función queda dentro del
 //!     mapeo `[vdso]` de `/proc/self/maps`. En x86_64 con este kernel tiene que estar: si no, FALLA
 //!     (no SKIP);
 //!  2. 100.000 lecturas del vDSO intercaladas con la syscall son monótonas entre sí
@@ -19,13 +19,13 @@
 //! Sale 0 si pasa, 1 si algo falla, 2 si el uso está mal.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::ffi::CStr;
 use core::fmt::Write;
 use core::hint::black_box;
-use midland_kernel::time::monotonic_ns;
-use midland_kernel::vdso::{self, Source};
+use midlanx_core::time::monotonic_ns;
+use midlanx_core::vdso::{self, Source};
 use midland_uapi::consts::*;
 use midland_uapi::types::__kernel_timespec;
 use midland_uapi::{owned, raw};

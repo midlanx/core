@@ -1,15 +1,15 @@
-//! Oráculo (b), ADR 0003 §6: `tests/input/input_decode.c` portada a Rust sobre `midland-kernel`.
+//! Oráculo (b), ADR 0003 §6: `tests/input/input_decode.c` portada a Rust sobre `midlanx-core`.
 //! Decodificación de evdev sin dispositivos: secuencias de `input_event` con la forma exacta que
 //! entrega el kernel, pasadas por el `Decoder`, y la clasificación por capacidades.
 //! Sale 0 si todo pasa, 1 si algo falla.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
-use midland_kernel::input::decode::{bit, KEYQ, KEY_LONGS, PENDING_KEYS};
-use midland_kernel::input::{classify, Caps, Decoder, InputState, Key, Kinds};
+use midlanx_core::input::decode::{bit, KEYQ, KEY_LONGS, PENDING_KEYS};
+use midlanx_core::input::{classify, Caps, Decoder, InputState, Key, Kinds};
 use midland_uapi::consts::*;
 use midland_uapi::types::{epoll_event, input_event, input_id};
 use midland_uapi::raw;

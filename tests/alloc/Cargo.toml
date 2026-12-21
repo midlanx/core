@@ -1,0 +1,17 @@
+# Las pruebas del malloc de Midland (el módulo alloc de midlanx-core) contra el kernel real, sin libc. Workspace
+# propio: cada una define su #[global_allocator] y su #[panic_handler], así que no pueden compartir workspace con
+# las pruebas de la raíz, que prenden la feature rt de midlanx-core (Cargo la prendería también acá).
+[workspace]
+resolver = "3"
+members = ["malloc_midland", "alloc_dueno"]
+
+[workspace.dependencies]
+midland-uapi = "0.1.0-rc.1"
+midlanx-core = { path = "../.." }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2

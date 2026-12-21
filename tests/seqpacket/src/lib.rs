@@ -2,12 +2,12 @@
 //! mandar un fd cerrado y `EMSGSIZE` si el buffer es chico. Sale 0 si pasa, 1 si falla.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::fmt::Write;
-use midland_kernel::event_fd::EventFd;
-use midland_kernel::seqpacket::SeqPacket;
-use midland_kernel::errno;
+use midlanx_core::event_fd::EventFd;
+use midlanx_core::seqpacket::SeqPacket;
+use midlanx_core::errno;
 use midland_uapi::consts::{EAGAIN, EBADF, EMSGSIZE};
 use midland_uapi::raw;
 
@@ -86,7 +86,7 @@ fn run() -> i32 {
     let dead = tri!(EventFd::new(), "eventfd").into_fd();
     let raw_dead = dead.as_raw();
     tri!(dead.close(), "close");
-    let bad = unsafe { midland_kernel::BorrowedFd::borrow_raw(raw_dead) };
+    let bad = unsafe { midlanx_core::BorrowedFd::borrow_raw(raw_dead) };
     let r = a.send(b"x", Some(bad));
     require!(r == Err(errno(EBADF)), "esperaba EBADF, vino {:?}", r.map_err(|e| e.0));
     let _ = writeln!(Out, "3. fd cerrado: EBADF: OK");

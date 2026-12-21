@@ -1,4 +1,4 @@
-//! Oráculo (b), ADR 0003 §6: `tests/input/input_uinput.c` portada a Rust sobre `midland-kernel`.
+//! Oráculo (b), ADR 0003 §6: `tests/input/input_uinput.c` portada a Rust sobre `midlanx-core`.
 //!
 //! Ida y vuelta por un dispositivo virtual, contra el kernel real: se crea un teclado+mouse con
 //! `/dev/uinput`, se le inyectan eventos y se leen por su nodo `/dev/input/eventN` con
@@ -18,15 +18,15 @@
 //!    (destruir el dispositivo virtual es cerrar su fd).
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::fmt::Write;
-use midland_kernel::epoll::{Epoll, Event};
-use midland_kernel::inotify::Inotify;
-use midland_kernel::input::{classify, decode::bit, wait, Caps, InputDevice, InputState, Kinds};
-use midland_kernel::time::{monotonic_us, sleep_ms};
-use midland_kernel::uinput::{Builder, VirtualDevice};
-use midland_kernel::{errno, Errno};
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::inotify::Inotify;
+use midlanx_core::input::{classify, decode::bit, wait, Caps, InputDevice, InputState, Kinds};
+use midlanx_core::time::{monotonic_us, sleep_ms};
+use midlanx_core::uinput::{Builder, VirtualDevice};
+use midlanx_core::{errno, Errno};
 use midland_uapi::consts::*;
 use midland_uapi::{owned, raw};
 use midland_uapi::types::input_id;
@@ -113,7 +113,7 @@ fn id(product: u16) -> input_id {
 }
 
 /// Un reporte completo: un evento y su `SYN_REPORT`.
-fn report(ud: &VirtualDevice, ty: u32, code: u32, value: i32) -> midland_kernel::Result<()> {
+fn report(ud: &VirtualDevice, ty: u32, code: u32, value: i32) -> midlanx_core::Result<()> {
     ud.emit(ty, code, value)?;
     ud.emit(EV_SYN, SYN_REPORT, 0)
 }
@@ -153,7 +153,7 @@ struct Created {
 unsafe impl Sync for Created {}
 static CREATED: Created = Created { names: core::cell::UnsafeCell::new([[0; 64]; 8]), n: core::cell::Cell::new(0) };
 
-fn record(r: midland_kernel::Result<VirtualDevice>) -> midland_kernel::Result<VirtualDevice> {
+fn record(r: midlanx_core::Result<VirtualDevice>) -> midlanx_core::Result<VirtualDevice> {
     if let Ok(ud) = &r {
         let i = CREATED.n.get();
         if i < 8 {
@@ -196,7 +196,7 @@ fn wait_created_gone(deadline: u64) -> usize {
     }
 }
 
-fn setup_device() -> midland_kernel::Result<VirtualDevice> {
+fn setup_device() -> midlanx_core::Result<VirtualDevice> {
     let b = Builder::open()?;
     b.event(EV_SYN)?.event(EV_KEY)?.event(EV_REL)?;
     for k in 1..=31 {
@@ -211,7 +211,7 @@ fn setup_device() -> midland_kernel::Result<VirtualDevice> {
 
 /// Un dispositivo sólo de teclas `first..=last`, para clasificarlo sin mouse (teclado de verdad
 /// con 1..31; el "Power Button" real tiene sólo `KEY_POWER`).
-fn setup_keys(name: &[u8], first: u32, last: u32) -> midland_kernel::Result<VirtualDevice> {
+fn setup_keys(name: &[u8], first: u32, last: u32) -> midlanx_core::Result<VirtualDevice> {
     let b = Builder::open()?;
     b.event(EV_SYN)?.event(EV_KEY)?;
     for k in first..=last {
@@ -224,7 +224,7 @@ fn setup_keys(name: &[u8], first: u32, last: u32) -> midland_kernel::Result<Virt
 /// `deadline`: sysfs, devtmpfs y el ACL llegan de forma asíncrona. `ETIMEDOUT` si el nodo no
 /// apareció; `EACCES`/`EPERM` si al vencer sigue sin permiso (el nodo nuevo nace `root:input 0660`
 /// y el ACL llega un instante después).
-fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midland_kernel::Result<InputDevice> {
+fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midlanx_core::Result<InputDevice> {
     let mut buf = [0u8; 64];
     loop {
         match ud.event_node(&mut buf) {
@@ -252,7 +252,7 @@ fn open_event_node(ud: &VirtualDevice, deadline: u64) -> midland_kernel::Result<
 }
 
 /// Un archivo de `/sys/devices/virtual/input/<sys>/<file>`, sin el `\n` final.
-fn read_sysfs<'b>(sys: &[u8], file: &[u8], buf: &'b mut [u8]) -> midland_kernel::Result<&'b [u8]> {
+fn read_sysfs<'b>(sys: &[u8], file: &[u8], buf: &'b mut [u8]) -> midlanx_core::Result<&'b [u8]> {
     let pre = b"/sys/devices/virtual/input/";
     let mut p = [0u8; 160];
     let len = pre.len() + sys.len() + 1 + file.len();
@@ -288,7 +288,7 @@ fn read_sysfs<'b>(sys: &[u8], file: &[u8], buf: &'b mut [u8]) -> midland_kernel:
 /// Un bitmap de `capabilities/` en sysfs: palabras de 64 bits en hex, de la más alta a la más
 /// baja, separadas por espacios y sin las palabras en cero de arriba (`input_print_bitmap`,
 /// `drivers/input/input.c:1494`). Son los mismos bits que devuelve `EVIOCGBIT`.
-fn parse_bitmap(text: &[u8], bits: &mut [u64]) -> midland_kernel::Result<()> {
+fn parse_bitmap(text: &[u8], bits: &mut [u64]) -> midlanx_core::Result<()> {
     let mut w = [0u64; 64];
     let mut k = 0;
     for tok in text.split(|&c| c == b' ').filter(|t| !t.is_empty()) {
@@ -316,7 +316,7 @@ fn parse_bitmap(text: &[u8], bits: &mut [u64]) -> midland_kernel::Result<()> {
 
 /// Las capacidades de un dispositivo de input por sysfs, que cualquiera puede leer: para
 /// clasificar sin abrir el nodo cuando el nodo es `root:input 0660` sin ACL.
-fn caps_from_sysfs(sys: &[u8]) -> midland_kernel::Result<Caps> {
+fn caps_from_sysfs(sys: &[u8]) -> midlanx_core::Result<Caps> {
     let mut c = Caps::default();
     let mut buf = [0u8; 1024];
     parse_bitmap(read_sysfs(sys, b"capabilities/ev", &mut buf)?, &mut c.ev)?;

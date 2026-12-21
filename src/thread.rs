@@ -20,7 +20,7 @@
 //! - **Fin del thread:** sobre el mismo thread, después de la closure y antes de que su TLS y su
 //!   pila se liberen, se llama a `midland_guest_thread_exit()` si el binario la define (referencia
 //!   débil). Es el gancho del runtime huésped (RFC 0001 §11, punto 3; contrato del gancho v2):
-//!   `midland-kernel` no sabe qué hace. Si hay libc (`pthread_key_create` enlazada) y no hay gancho,
+//!   `midlanx-core` no sabe qué hace. Si hay libc (`pthread_key_create` enlazada) y no hay gancho,
 //!   aborta con un mensaje en vez de seguir.
 //! - **La marca:** `%fs:0x10` = "MIDLAND!" ([`TCB_MAGIC`]), para que la isla sepa quién creó el
 //!   thread sin leer nada privado de LLVM.
@@ -311,7 +311,7 @@ struct Packet<F, T> {
 /// Ojo con `.weak` en asm: cambia la vinculación del símbolo en TODA la unidad de compilación. Si este
 /// crate definiera `midland_guest_thread_exit` o `pthread_key_create`, o si quedara en el mismo objeto
 /// que sus definiciones (un `ld -r` con libc/rt), esas definiciones pasarían a ser débiles. Hoy
-/// midland-kernel no define ninguna de las dos.
+/// midlanx-core no define ninguna de las dos.
 fn guest_thread_exit() -> Option<extern "C" fn()> {
     let p: usize;
     unsafe {

@@ -1,4 +1,4 @@
-//! Oráculo (b), ADR 0003 §6: `tests/input/input_probe.c` portada a Rust sobre `midland-kernel`.
+//! Oráculo (b), ADR 0003 §6: `tests/input/input_probe.c` portada a Rust sobre `midlanx-core`.
 //!
 //! Lista los dispositivos de entrada reales (teclados y mouse) y, si se pide, los lee en vivo.
 //! Uso: `input_probe [segundos] [--grab]`
@@ -10,14 +10,14 @@
 //! está mal.
 #![no_std]
 
-extern crate midland_rt;
+extern crate midlanx_core;
 
 use core::ffi::CStr;
 use core::fmt::Write;
-use midland_kernel::epoll::{Epoll, Event};
-use midland_kernel::input::{scan, Grab, InputDevice, InputState, Kinds};
-use midland_kernel::time::monotonic_us;
-use midland_kernel::{errno, Errno};
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::input::{scan, Grab, InputDevice, InputState, Kinds};
+use midlanx_core::time::monotonic_us;
+use midlanx_core::{errno, Errno};
 use midland_uapi::consts::*;
 use midland_uapi::raw;
 
