@@ -19,13 +19,35 @@ midlanx-core = { git = "https://github.com/midlanx/core.git", features = ["rt"] 
 Compila para el target propio `x86_64-unknown-linux-midland` (`targets/`, `.cargo/config.toml`) con `build-std`,
 así que pide `RUSTC_BOOTSTRAP=1`. El toolchain está fijado en `rust-toolchain.toml`.
 
+Los comandos viven en el `justfile` (`just` los lista), y el CI corre esas mismas recetas:
+
 ```bash
-RUSTC_BOOTSTRAP=1 cargo build --release --workspace                        # el crate y las pruebas de tests/
-(cd tests/alloc && RUSTC_BOOTSTRAP=1 cargo build --release --workspace)    # las del malloc, en su propio workspace
+just build                # el crate y las pruebas de tests/
+just malloc-midland-test  # el malloc contra el kernel real, sin libc (pide un kernel >= 6.13)
+just malloc-logica        # la lógica pura del malloc con Miri y loom, en el host
+just ci                   # lo que corre el CI en cada PR: formato, clippy, reglas duras, compilar y lo de arriba
 ```
 
-Las pruebas corren contra el kernel real. Las de `tests/alloc` no usan libc. Las de la raíz de `tests/` y las de C
-(`tests/c`) se enlazan con la libc compilada de Midland.
+Sin `just`: `RUSTC_BOOTSTRAP=1 cargo build --release --workspace`, en la raíz y en `tests/alloc`.
 
-**Pendiente de la migración desde GitLab:** el `justfile` y el `CLAUDE.md` todavía describen el árbol `~/midland2`
-y `midland-kernel`, y no hay CI todavía.
+## Las pruebas
+
+Corren contra el kernel real. La que no puede correr en el entorno (sin dispositivos, sin permisos, con menos CPU de
+las que fija) sale con 77 y se informa como SKIP, nunca como OK.
+
+- **`tests/alloc`**: las del malloc, binarios sin libc.
+- **La raíz de `tests/` y `tests/c`**: se enlazan con la libc de Midland, que sale del SDK de
+  [midlanx/libc](https://github.com/midlanx/libc). El SDK todavía no tiene release: el CI compila las de Rust y no las
+  corre (el job `pruebas-libc` queda en Skipped), y las de C no se compilan, porque piden sus headers. En local se
+  corren con un SDK armado con `just sdk` en ese repo:
+
+  ```bash
+  export MIDLANX_SDK=<libc>/build/sdk/midlanx-sdk-<versión>-x86_64-linux
+  just test         # las 8 en Rust
+  just input-check  # las de input en C23
+  ```
+
+  Cuando haya release se enchufa en el `justfile`: `sdk_version`, `sdk_sha256` y la descarga en `sdk-bajar`.
+- **`tools/malloc-logica`**: una herramienta del host, no entra en ningún binario de Midland.
+
+`just suite` corre todo, con los controles que piden bpftrace.
