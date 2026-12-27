@@ -369,7 +369,7 @@ fn now_ms() -> u32 {
 }
 
 fn maybe_maintain() {
-    if TICKS.fetch_add(1, Relaxed) % 64 != 0 {
+    if !TICKS.fetch_add(1, Relaxed).is_multiple_of(64) {
         return;
     }
     let t = now_ms();
@@ -454,9 +454,7 @@ pub fn maintain(age: u32) -> (usize, usize) {
         }
         // Las pasadas automáticas hacen a lo sumo un lote; `trim` sigue hasta que no queda nada.
         if k < MAX_RUNS || age != 0 {
-            if !(k == MAX_RUNS && age == 0) {
-                break;
-            }
+            break;
         }
     }
     unlock(&ARENA_LOCK);
@@ -480,9 +478,9 @@ fn new_span(o: usize, c: usize) -> Option<usize> {
     N_SPANS.fetch_add(1, Relaxed);
     let nb = blocks(c);
     let b = out(s);
-    for w in 0..64 {
+    for (w, word) in b.iter().enumerate() {
         let lo = w * 64;
-        b[w].store(
+        word.store(
             if lo >= nb {
                 u64::MAX
             } else if lo + 64 <= nb {
@@ -517,8 +515,8 @@ fn take_blocks(o: usize, c: usize, dst: &mut [usize]) -> usize {
         }
         let s = s as usize;
         let (b, m, d) = (out(s), meta(s), span_addr(s));
-        'words: for w in 0..64 {
-            let mut v = b[w].load(Relaxed);
+        'words: for (w, word) in b.iter().enumerate() {
+            let mut v = word.load(Relaxed);
             while v != u64::MAX {
                 let bit = (!v).trailing_zeros() as usize;
                 v |= 1 << bit;
@@ -526,11 +524,11 @@ fn take_blocks(o: usize, c: usize, dst: &mut [usize]) -> usize {
                 k += 1;
                 m.count.fetch_add(1, Relaxed);
                 if k == dst.len() {
-                    b[w].store(v, Relaxed);
+                    word.store(v, Relaxed);
                     break 'words;
                 }
             }
-            b[w].store(v, Relaxed);
+            word.store(v, Relaxed);
         }
         if m.count.load(Relaxed) as usize == nb {
             // Lleno: sale de la lista (es la cabeza).
@@ -593,37 +591,35 @@ fn alloc_slow(c: usize) -> *mut u8 {
     if !rseq::register() {
         return alloc_fallback(c);
     }
-    loop {
-        let o = rseq::current_slot() as usize;
-        if o >= NSLOT {
-            return alloc_fallback(c);
-        }
-        // Puede que otro hilo con la misma ranura la haya llenado mientras tanto.
-        let p = rseq::pop(stack_base(c), ROW_SHIFT, o as u32);
-        if p != 0 {
-            return p as *mut u8;
-        }
-        let ow = owner(o);
-        lock(&ow.lock);
-        drain(o);
-        let mut got = [0usize; BATCH];
-        let k = take_blocks(o, c, &mut got);
-        if k == 0 {
-            unlock(&ow.lock);
-            return core::ptr::null_mut();
-        }
-        N_REFILL.fetch_add(1, Relaxed);
-        maybe_maintain();
-        // Uno sale; los demás, a la pila de `o` (si el hilo sigue en `o`; si no, vuelven al span).
-        let mine = got[k - 1];
-        for &q in &got[..k - 1] {
-            if rseq::push_expected(stack_base(c), ROW_SHIFT, o as u32, q) != rseq::OK {
-                return_block(o, q);
-            }
-        }
-        unlock(&ow.lock);
-        return mine as *mut u8;
+    let o = rseq::current_slot() as usize;
+    if o >= NSLOT {
+        return alloc_fallback(c);
     }
+    // Puede que otro hilo con la misma ranura la haya llenado mientras tanto.
+    let p = rseq::pop(stack_base(c), ROW_SHIFT, o as u32);
+    if p != 0 {
+        return p as *mut u8;
+    }
+    let ow = owner(o);
+    lock(&ow.lock);
+    drain(o);
+    let mut got = [0usize; BATCH];
+    let k = take_blocks(o, c, &mut got);
+    if k == 0 {
+        unlock(&ow.lock);
+        return core::ptr::null_mut();
+    }
+    N_REFILL.fetch_add(1, Relaxed);
+    maybe_maintain();
+    // Uno sale; los demás, a la pila de `o` (si el hilo sigue en `o`; si no, vuelven al span).
+    let mine = got[k - 1];
+    for &q in &got[..k - 1] {
+        if rseq::push_expected(stack_base(c), ROW_SHIFT, o as u32, q) != rseq::OK {
+            return_block(o, q);
+        }
+    }
+    unlock(&ow.lock);
+    mine as *mut u8
 }
 
 /// Los hilos sin rseq: la ranura de respaldo, siempre con su lock y sin pila.
@@ -806,10 +802,10 @@ unsafe impl GlobalAlloc for MidlandAlloc {
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         // Si el tamaño nuevo cae en la misma clase, el bloque sirve tal cual.
-        if let (Some(a), Some(b)) = (class_for(l.size(), l.align()), class_for(n, l.align())) {
-            if a == b {
-                return p;
-            }
+        if let (Some(a), Some(b)) = (class_for(l.size(), l.align()), class_for(n, l.align()))
+            && a == b
+        {
+            return p;
         }
         let nl = unsafe { Layout::from_size_align_unchecked(n, l.align()) };
         let q = unsafe { self.alloc(nl) };

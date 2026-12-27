@@ -36,6 +36,12 @@ pub struct Meta {
     _pad: [u32; 2],
 }
 
+impl Default for Meta {
+    fn default() -> Meta {
+        Meta::new()
+    }
+}
+
 impl Meta {
     pub const fn new() -> Meta {
         Meta {

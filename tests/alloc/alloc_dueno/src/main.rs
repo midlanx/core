@@ -48,6 +48,8 @@ static HEAP: alloc::MidlandAlloc = alloc::MidlandAlloc::new();
 
 // ───────────────────────── arranque, salida y pánico, sin libc (como r1_hilos) ─────────────────────────
 
+/// # Safety
+/// La entrada del proceso: sólo la llama el kernel, con la pila de `execve`.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
@@ -289,7 +291,6 @@ struct Dueno {
     libres: *mut u32, // pila de índices locales
     top: usize,
     detectados: u64,
-    zona: u8,
 }
 unsafe impl Send for Dueno {}
 
@@ -302,7 +303,7 @@ enum Error {
 }
 
 impl Dueno {
-    fn new(id: usize, nb: usize, zona: u8, llave: Option<i32>) -> Dueno {
+    fn new(id: usize, nb: usize, llave: Option<i32>) -> Dueno {
         let bytes_en_uso = nb / 8;
         let bytes_libres = nb * 4;
         let len = (bytes_en_uso + bytes_libres + 4095) & !4095;
@@ -316,7 +317,6 @@ impl Dueno {
             libres: unsafe { m.add(bytes_en_uso) } as *mut u32,
             top: 0,
             detectados: 0,
-            zona,
         };
         // Todos libres. (Con llave, el que llama ya la abrió.)
         for i in 0..nb {
@@ -498,7 +498,7 @@ fn un_hilo(llave: Option<i32>) {
 
     // La zona de Rust: sin verificación de "en uso".
     let c = Compartido::new(1, nb, &[ZONA_RUST]);
-    let mut d = Dueno::new(0, nb, ZONA_RUST, None);
+    let mut d = Dueno::new(0, nb, None);
     let rust = medir_un_hilo("zona Rust (sin verificar)", |n| {
         for _ in 0..n {
             let g = d.alloc(&c, false).unwrap();
@@ -509,7 +509,7 @@ fn un_hilo(llave: Option<i32>) {
 
     // La zona de C con dueño único: verificación con escrituras comunes.
     let c = Compartido::new(1, nb, &[ZONA_C]);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
     let cdueno = medir_un_hilo("zona C, dueño único (verifica, sin atomics)", |n| {
         for _ in 0..n {
             let g = d.alloc(&c, true).unwrap();
@@ -542,7 +542,7 @@ fn un_hilo(llave: Option<i32>) {
         let ll = Llave::de(k);
         wrpkru(ll.abierta);
         let c = Compartido::new(1, nb, &[ZONA_C]);
-        let mut d = Dueno::new(0, nb, ZONA_C, Some(k));
+        let mut d = Dueno::new(0, nb, Some(k));
         wrpkru(ll.cerrada);
         let por_op = medir_un_hilo("zona C, dueño único, con la llave por operación", |n| {
             for _ in 0..n {
@@ -609,7 +609,7 @@ fn ocho_hilos() {
             hs.push(
                 thread::spawn(move || {
                     pin(t);
-                    let mut d = Dueno::new(t, nb, if modo == 0 { ZONA_RUST } else { ZONA_C }, None);
+                    let mut d = Dueno::new(t, nb, None);
                     let mut da = DuenoAtom {
                         id: t,
                         libres: (0..nb as u32).rev().collect(),
@@ -670,7 +670,7 @@ fn remotos() {
     let nb = 1 << 20;
     let c = Arc::new(Compartido::new(2, nb, &[ZONA_C, ZONA_C]));
     pin(2);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
     let tanda = 60_000usize; // menos que la capacidad de la cola: el productor nunca espera
     let mut ns_prod = Vec::new();
     let mut ns_dren = Vec::new();
@@ -679,7 +679,7 @@ fn remotos() {
         let c2 = c.clone();
         let h = thread::spawn(move || {
             pin(4);
-            let mut yo = Dueno::new(1, 64, ZONA_C, None); // el dueño del productor (no se usa: todo es remoto)
+            let mut yo = Dueno::new(1, 64, None); // el dueño del productor (no se usa: todo es remoto)
             let t0 = rdtsc();
             for &g in &ids {
                 c2.free_c(&mut yo, g).unwrap();
@@ -714,8 +714,8 @@ fn controles_secuenciales() {
     say!("== controles secuenciales");
     let nb = 4096;
     let c = Compartido::new(3, nb, &[ZONA_C, ZONA_C, ZONA_RUST]);
-    let mut d0 = Dueno::new(0, nb, ZONA_C, None);
-    let mut d1 = Dueno::new(1, nb, ZONA_C, None);
+    let mut d0 = Dueno::new(0, nb, None);
+    let mut d1 = Dueno::new(1, nb, None);
 
     let g = d0.alloc(&c, true).unwrap();
     check(c.free_c(&mut d0, g).is_ok(), format_args!("el free correcto pasa"));
@@ -750,7 +750,7 @@ fn controles_secuenciales() {
     // El control de la política de Rust: la zona de Rust no verifica, a propósito (el compilador ya lo
     // probó). Un free doble ahí no se detecta: el control dice que la política es la que se pidió.
     let cr = Compartido::new(1, nb, &[ZONA_RUST]);
-    let mut dr = Dueno::new(0, nb, ZONA_RUST, None);
+    let mut dr = Dueno::new(0, nb, None);
     let g = dr.alloc(&cr, false).unwrap();
     dr.free_local(&cr, g, false).unwrap();
     check(
@@ -771,7 +771,7 @@ fn doble_simultaneo() {
     let nb = 1 << 18;
     let c = Arc::new(Compartido::new(3, nb, &[ZONA_C, ZONA_C, ZONA_C]));
     pin(2);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
 
     // Para cada ensayo, el dueño publica el bloque y la generación; los dos hilos lo liberan a la vez.
     let bloque = Arc::new(AtomicU32::new(0));
@@ -783,7 +783,7 @@ fn doble_simultaneo() {
         hs.push(
             thread::spawn(move || {
                 pin(cpu);
-                let mut yo = Dueno::new(k, 64, ZONA_C, None);
+                let mut yo = Dueno::new(k, 64, None);
                 let mut visto = 0;
                 for _ in 0..ENSAYOS {
                     while turno.load(Acquire) == visto {

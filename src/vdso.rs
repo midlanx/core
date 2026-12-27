@@ -126,7 +126,9 @@ fn sysinfo_ehdr() -> Option<usize> {
         len += n as usize;
     }
     buf[..len / 8]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take_while(|p| p[0] != AT_NULL as u64)
         .find(|p| p[0] == AT_SYSINFO_EHDR as u64)
         .map(|p| p[1] as usize)
@@ -224,10 +226,10 @@ unsafe fn lookup(base: usize, version: &[u8], name: &[u8]) -> Option<usize> {
             }
             loop {
                 let h2 = *chain.add((i - symoffset) as usize);
-                if (h1 | 1) == (h2 | 1) {
-                    if let Some(a) = check(i) {
-                        return Some(a);
-                    }
+                if (h1 | 1) == (h2 | 1)
+                    && let Some(a) = check(i)
+                {
+                    return Some(a);
                 }
                 if h2 & 1 != 0 {
                     return None; // fin de la cadena

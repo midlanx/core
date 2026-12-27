@@ -67,8 +67,11 @@ pub fn cpu_id() -> u32 {
 
 /// Suma `v` al contador de la CPU actual: `base + cpu * 64` (una línea de cache por CPU), con un
 /// `add` sin `lock` como confirmación dentro de una sección de rseq. Devuelve la CPU y si hubo
-/// abort (en ese caso no sumó nada y quien llama reintenta). El área tiene que estar registrada
-/// y `base` tener lugar para todas las CPU.
+/// abort (en ese caso no sumó nada y quien llama reintenta).
+///
+/// # Safety
+/// El área del thread tiene que estar registrada ([`register`]) y `base` apuntar a 64 bytes escribibles por cada CPU
+/// posible.
 #[inline]
 pub unsafe fn percpu_add(base: *mut u64, v: u64) -> (u32, bool) {
     let rs = area();

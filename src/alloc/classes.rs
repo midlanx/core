@@ -47,9 +47,9 @@ const _: () = {
     let mut n = 1;
     while n <= MAX_SMALL {
         let t = if n <= 1024 {
-            PEQ[(n + 15) / 16]
+            PEQ[n.div_ceil(16)]
         } else {
-            GRA[(n + 127) / 128]
+            GRA[n.div_ceil(128)]
         };
         assert!(t == find(n));
         n += 1;
@@ -76,7 +76,7 @@ pub fn class_aligned(n: usize, al: usize) -> Option<usize> {
     }
     SIZES
         .iter()
-        .position(|&c| c as usize >= n.max(1) && c as usize % al == 0)
+        .position(|&c| c as usize >= n.max(1) && (c as usize).is_multiple_of(al))
 }
 
 /// `RECIP[c] = ⌈2³² / SIZES[c]⌉`. Para `off < 2¹⁶` (dentro de un span), `(off · RECIP[c]) >> 32` es

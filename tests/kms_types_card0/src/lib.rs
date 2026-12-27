@@ -264,8 +264,10 @@ fn part_b() -> i32 {
     0
 }
 
+/// # Safety
+/// Sólo la llama la libc, con el `argc` y el `argv` del proceso.
 #[unsafe(no_mangle)]
-pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
+pub unsafe extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let mut card0 = false;
     for i in 1..argc.max(0) as usize {
         // SAFETY: crt1 pasa argc punteros a strings C válidos.

@@ -420,6 +420,12 @@ pub struct Builder {
     stack_size: usize,
 }
 
+impl Default for Builder {
+    fn default() -> Builder {
+        Builder::new()
+    }
+}
+
 impl Builder {
     /// Pila de 2 MiB por omisión (la misma que `std::thread`), más una página de guarda.
     pub const fn new() -> Builder {

@@ -25,16 +25,16 @@ pub struct Queue<const N: usize> {
 impl<const N: usize> Queue<N> {
     /// Una cola nueva (para las pruebas; el allocator la arma en memoria cero y llama a `init`).
     #[cfg(any(test, loom, feature = "logica"))]
+    #[allow(clippy::new_without_default)] // sólo existe para las pruebas
     pub fn new() -> Self {
-        let q = Queue {
+        Queue {
             _p0: [0; 8],
             tail: AtomicUsize::new(0),
             _p1: [0; 8],
             head: AtomicUsize::new(0),
-            seq: core::array::from_fn(|i| AtomicUsize::new(i)),
+            seq: core::array::from_fn(AtomicUsize::new),
             val: core::array::from_fn(|_| AtomicUsize::new(0)),
-        };
-        q
+        }
     }
 
     /// Deja la cola vacía: cada casilla con su número de secuencia. Para memoria que arranca en cero.

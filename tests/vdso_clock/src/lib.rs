@@ -253,8 +253,10 @@ fn run() -> i32 {
     0
 }
 
+/// # Safety
+/// Sólo la llama la libc, con el `argc` y el `argv` del proceso.
 #[unsafe(no_mangle)]
-pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
+pub unsafe extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     if argc == 1 {
         return run();
     }

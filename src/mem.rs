@@ -43,7 +43,7 @@ impl Mapping {
     /// Cambia la protección de `[offset, offset + len)` (por ejemplo `PROT_NONE` para una página de
     /// guarda). Los dos tienen que ser múltiplos de página.
     pub fn protect(&self, offset: usize, len: usize, prot: u32) -> Result<()> {
-        if offset % PAGE != 0 || len % PAGE != 0 || offset + len > self.len {
+        if !offset.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) || offset + len > self.len {
             return Err(errno(EINVAL));
         }
         check(unsafe { raw::mprotect(self.ptr.add(offset) as u64, len as u64, prot as u64) })?;
@@ -54,6 +54,7 @@ impl Mapping {
         self.ptr
     }
 
+    #[allow(clippy::len_without_is_empty)] // no hay mapeos vacíos: el kernel rechaza un mmap de 0 bytes
     pub fn len(&self) -> usize {
         self.len
     }

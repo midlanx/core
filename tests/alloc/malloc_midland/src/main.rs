@@ -23,6 +23,8 @@ use midlanx_core::thread;
 #[global_allocator]
 static HEAP: MidlandAlloc = MidlandAlloc;
 
+/// # Safety
+/// La entrada del proceso: sólo la llama el kernel, con la pila de `execve`.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
@@ -107,7 +109,7 @@ impl Firmado {
             say!("FALLA: alloc({size}, {align}) dio NULL");
             unsafe { raw::exit_group(1) }
         }
-        if p as usize % align != 0 {
+        if !(p as usize).is_multiple_of(align) {
             say!("FALLA: alloc({size}, {align}) dio {p:p}, sin alinear");
             unsafe { raw::exit_group(1) }
         }
@@ -141,7 +143,7 @@ fn un_hilo() {
     let mut vivos: Vec<Firmado> = Vec::new();
     let mut malos = 0;
     for i in 0..300_000u32 {
-        if vivos.len() < 4000 && (rng.next() % 3 != 0 || vivos.is_empty()) {
+        if vivos.len() < 4000 && (!rng.next().is_multiple_of(3) || vivos.is_empty()) {
             let size = TAMANOS[(rng.next() % TAMANOS.len() as u64) as usize];
             let align = [8usize, 16, 32, 64, 4096][(rng.next() % 5) as usize].min(if size >= 4096 { 4096 } else { 64 });
             vivos.push(Firmado::nuevo(size, align, (i % 251) as u8));
@@ -204,8 +206,6 @@ fn control_firma() {
         ),
     );
     // No se liberan: devolverlos dos veces sería otro free doble; el proceso sigue con un bloque perdido.
-    core::mem::forget(a);
-    core::mem::forget(b);
 }
 
 fn remotos() {
@@ -262,7 +262,7 @@ fn estres(nhilos: usize) {
                 let mut mios: Vec<Firmado> = Vec::new();
                 for i in 0..60_000u32 {
                     let r = rng.next();
-                    if r % 4 == 0 && !mios.is_empty() {
+                    if r.is_multiple_of(4) && !mios.is_empty() {
                         // Pasarle un bloque a otro hilo por el anillo (y tomar el que haya ahí).
                         let b = mios.swap_remove((r >> 8) as usize % mios.len());
                         let raw_b = Box::into_raw(Box::new(b)) as usize;
@@ -274,7 +274,7 @@ fn estres(nhilos: usize) {
                             }
                             b.liberar();
                         }
-                    } else if r % 3 == 0 && !mios.is_empty() {
+                    } else if r.is_multiple_of(3) && !mios.is_empty() {
                         let b = mios.swap_remove((r >> 8) as usize % mios.len());
                         if !b.sano() {
                             malos.fetch_add(1, Relaxed);
@@ -358,14 +358,7 @@ fn aborto(st: i32) -> bool {
 
 /// Rss y LazyFree del proceso, en KiB (de /proc/self/smaps_rollup).
 fn rss_lazy() -> (u64, u64) {
-    let fd = unsafe {
-        raw::openat(
-            AT_FDCWD as i32,
-            c"/proc/self/smaps_rollup".as_ptr().cast(),
-            O_RDONLY as i32,
-            0,
-        )
-    };
+    let fd = unsafe { raw::openat(AT_FDCWD, c"/proc/self/smaps_rollup".as_ptr().cast(), O_RDONLY as i32, 0) };
     if fd < 0 {
         return (0, 0);
     }
@@ -391,7 +384,7 @@ fn grandes() {
     let mut malos = 0;
     let mut max_vivo = 0usize;
     for i in 0..30_000u32 {
-        if vivos.len() < 40 && rng.next() % 2 == 0 {
+        if vivos.len() < 40 && rng.next().is_multiple_of(2) {
             let spans = 1 + (rng.next() % 80) as usize;
             vivos.push(Firmado::nuevo(
                 spans * 65536 - (rng.next() % 1000) as usize,
