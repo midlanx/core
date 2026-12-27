@@ -1,49 +1,235 @@
-# midland2/core/kernel — command runner (https://github.com/casey/just)
+# midlanx/core — command runner (https://github.com/casey/just)
 #
 #   just              lista las recetas
+#   just ci           lo que corre el CI en cada PR (.github/workflows/ci.yml llama a estas mismas recetas)
 #
-# midland-kernel: los recursos del kernel con dueño (ADR 0003 §1) sobre midland-uapi, y sus pruebas contra el
-# kernel real (tests/). Las pruebas staticlib (input_*, kms_types_*, event_loop, seqpacket, vdso_clock) se
-# enlazan con C y la libc: toman lo compilado de core/libc por la ruta del árbol (`just libc` allá).
+# midlanx-core: los recursos del kernel con dueño (ADR 0003 §1), el malloc de Midland y el runtime mínimo de Rust,
+# sobre midland-uapi. Son tres workspaces de Cargo:
+#   - la raíz: el crate y las pruebas de tests/ (staticlib), que se enlazan con la libc de Midland (su SDK, abajo);
+#   - tests/alloc: las pruebas del malloc, binarios sin libc que corren contra el kernel;
+#   - tools/malloc-logica: la lógica pura del malloc con Miri y loom, una herramienta del host.
 #
-# Este repo vive en el árbol de Midland, ~/midland2, con las mismas rutas que el grupo midland2 de GitLab
-# (core/{uapi,kernel,alloc,rt,libc}, frameworks/…, platform/…, apps/…). Lo de los otros repos se toma por Cargo
-# (git a GitLab, y en local el [patch] de ~/midland2/.cargo/config.toml a la carpeta) o, si es compilado
-# (el sysroot de core/libc, radv de video), por la ruta del árbol: `arbol` abajo. Nada de submódulos de otros
-# repos de midland2.
+# Una prueba que no puede correr en el entorno sale con 77 (SKIP), nunca con 0.
 #
-# Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en un justfile.
+# Regla: acá no hay scripts .sh sueltos. Todo comando del proyecto vive en este justfile.
 
 set shell := ["bash", "-uc"]
 
-root  := justfile_directory()
-# La raíz del árbol ~/midland2 (este repo está en <árbol>/core/kernel).
-arbol := root / ".." / ".."
+root := justfile_directory()
+
+# El target propio es un JSON y build-std compila core y alloc: las dos cosas son inestables en el rustc estable.
+export RUSTC_BOOTSTRAP := "1"
 
 [private]
 default:
     @just --list --unsorted
 
 # ─────────────────────────────────────────────────────────────
-# Lo compilado de core/libc, por la ruta del árbol: el sysroot (LLVM libc, Scudo, builtins, libc++ y los headers
-# del kernel) y libmidland-c.a. Las pruebas que se enlazan con C (binario mixto) lo necesitan. Si no está, la
-# receta falla y dice qué correr en core/libc; nunca se saltea en silencio.
+# Compilar, formato y clippy
 # ─────────────────────────────────────────────────────────────
 
-libc_dir := arbol / "core" / "libc"
+[doc("Compila midlanx-core y las pruebas de tests/ (staticlib) para el target propio")]
+build:
+    cd "{{root}}" && cargo build --release --workspace --locked
 
-# `necesita_libc [cxx]`, con L=core/libc: deja s (el sysroot), mc (libmidland-c.a) e inc (los overlays de
-# libc/include). Con `cxx`, pide también libc++ (just no interpola dentro de una variable: L la pone la receta).
-_libc_fn := '''
-necesita_libc() {
-  [[ -d "$L/libc/include" ]] || { echo "FALLA: no está core/libc en el árbol ($L): clonalo (git clone https://gitlab.com/midland2/core/libc.git, rama feat/poc)" >&2; exit 1; }
-  L=$(realpath "$L"); s="$L/build/sysroot"; mc="$L/build/libc/libmidland-c.a"; inc="$L/libc/include"
+[doc("Compila las pruebas del malloc (tests/alloc) y comprueba que sus binarios no necesiten nada de afuera")]
+build-alloc:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}/tests/alloc"
+    cargo build --release --workspace --locked
+    d="$PWD/target/x86_64-unknown-linux-midland/release"
+    just check-estatico "$d/malloc_midland" "$d/alloc_dueno"
+    just check-indefinidos "$d/malloc_midland" "$d/alloc_dueno"
+
+[doc("Que cada binario sea estático: sin intérprete y sin sección dinámica")]
+check-estatico +binarios:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for b in {{binarios}}; do
+      [[ -f "$b" ]] || { echo "FALLA: no existe $b" >&2; exit 1; }
+      # La salida se guarda antes de filtrarla: si readelf falla, falla el check y no pasa en vacío (abajo, igual con nm).
+      seg=$(readelf -lW "$b")
+      if grep -E 'INTERP|DYNAMIC' <<< "$seg" >&2; then echo "FALLA: $b no es estático" >&2; exit 1; fi
+      echo "==> $(basename "$b"): $(stat -c %s "$b") bytes, estático"
+    done
+
+# Para los binarios sin libc. Los débiles (`w`) valen: son los ganchos opcionales que pone la libc cuando está
+# (midland_guest_thread_exit, pthread_key_create). No sirve para los que se enlazan con la libc: lld deja en la tabla
+# símbolos que ya no usa nadie (`__tls_get_addr`, después de relajar el TLS), y si faltara uno de verdad no enlazaría.
+[doc("Que cada binario sin libc no tenga símbolos indefinidos")]
+check-indefinidos +binarios:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for b in {{binarios}}; do
+      sim=$(nm "$b"); ind=$(nm -u "$b")
+      [[ -n "$sim" ]] || { echo "FALLA: $b no tiene tabla de símbolos: no se puede verificar" >&2; exit 1; }
+      fuertes=$(grep -v ' w ' <<< "$ind" | grep . || true)
+      [[ -z "$fuertes" ]] || { echo "FALLA: $b tiene símbolos indefinidos:" >&2; echo "$fuertes" >&2; exit 1; }
+      echo "==> $(basename "$b"): sin símbolos indefinidos"
+    done
+
+[doc("cargo fmt en los tres workspaces")]
+fmt *args:
+    cd "{{root}}" && cargo fmt --all {{args}}
+    cd "{{root}}/tests/alloc" && cargo fmt --all {{args}}
+    cd "{{root}}" && cargo fmt --all --manifest-path tools/malloc-logica/Cargo.toml {{args}}
+
+[doc("Que los tres workspaces estén formateados")]
+fmt-check: (fmt "--check")
+
+# Sin --all-targets en los dos workspaces de Midland: el harness de `cargo test` pide std, y el target propio no tiene.
+[doc("clippy con -D warnings: el crate con cada feature, las pruebas y la herramienta del host")]
+clippy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    features=$(sed -n '/^\[features\]/,/^\[/{s/^\([A-Za-z0-9_-]*\) *=.*/\1/p}' Cargo.toml)
+    [[ -n "$features" ]] || { echo "FALLA: no leí ninguna feature de Cargo.toml" >&2; exit 1; }
+    echo "==> midlanx-core sin features"; cargo clippy --release --locked -p midlanx-core -- -D warnings
+    for f in $features; do
+      echo "==> midlanx-core con $f"; cargo clippy --release --locked -p midlanx-core --features "$f" -- -D warnings
+    done
+    echo "==> el workspace, con todas las features"; cargo clippy --release --locked --workspace --all-features -- -D warnings
+    echo "==> tests/alloc"; (cd tests/alloc && cargo clippy --release --locked --workspace -- -D warnings)
+    echo "==> tools/malloc-logica (host)"
+    canal=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+    # Desde `/`: adentro del repo, .cargo/config.toml la compilaría para el target propio.
+    cd / && CARGO_TARGET_DIR="{{root}}/build/malloc-logica-clippy" cargo "+$canal" clippy \
+      --manifest-path "{{root}}/tools/malloc-logica/Cargo.toml" --locked --all-targets -- -D warnings
+
+# ─────────────────────────────────────────────────────────────
+# El malloc, sin libc: contra el kernel real, y su lógica pura en el host
+# ─────────────────────────────────────────────────────────────
+
+# RFC 0004 §6: el malloc de Midland (src/alloc) como #[global_allocator] de un binario sin libc. Las garantías con su
+# control: la firma de cada bloque, los free remotos por la cola del dueño, 8 y 40 hilos (más que CPUs: el modo de
+# mm_cid por CPU), lo que tiene que abortar en un hijo, y las guardas y el sello. Pide un kernel >= 6.13
+# (MADV_GUARD_INSTALL; mseal es de 6.10) y que ningún seccomp tape clone3. Con `--medir`, también las medidas.
+[doc("El malloc de Midland como #[global_allocator], sin libc, contra el kernel real y con sus controles")]
+malloc-midland-test *args: build-alloc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    b=tests/alloc/target/x86_64-unknown-linux-midland/release/malloc_midland
+    echo "==> kernel $(uname -r) · $(nproc) CPU · carga $(cut -d' ' -f1-3 /proc/loadavg)"
+    rc=0; timeout 600 "$b" {{args}} || rc=$?
+    (( rc == 0 )) || { echo "FALLA: malloc_midland salió $rc" >&2; exit 1; }
+
+# El reloj del mantenimiento del malloc (CLOCK_MONOTONIC_COARSE) va por el vDSO: malloc_midland no hace ninguna
+# syscall clock_gettime (228). Antes del vDSO eran 3302 (bpftrace, 2026-12-01). SKIP sin el grupo midland-perf.
+[doc("Control con bpftrace: el malloc de Midland no hace ninguna syscall clock_gettime")]
+malloc-reloj-test: build-alloc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    b="$PWD/tests/alloc/target/x86_64-unknown-linux-midland/release/malloc_midland"
+    rc=0; out=$(just perf-syscalls "$b" 2>&1) || rc=$?
+    if (( rc == 77 )); then echo "$out" | tail -1; exit 77; fi
+    (( rc == 0 )) || { echo "$out" >&2; echo "FALLA: perf-syscalls sobre malloc_midland salió $rc" >&2; exit 1; }
+    grep -q '^@cantidad\[' <<< "$out" || { echo "$out" >&2; echo "FALLA: bpftrace no contó ninguna syscall" >&2; exit 1; }
+    ct=$(awk -F': ' '/^@cantidad\[228\]/ { c = $2 } END { print c + 0 }' <<< "$out")
+    echo "control del reloj: $ct syscalls clock_gettime en malloc_midland (bpftrace)"
+    (( ct == 0 )) || { echo "FALLA: se esperaban 0 clock_gettime por la syscall (va por el vDSO)" >&2; exit 1; }
+
+# RFC 0004, PoC del allocator con dueño único: el free doble secuencial, remoto y simultáneo, la zona cruzada y la
+# protection key, con sus controles, y las medidas. Fija hilos a las CPU 0 a 7: con menos de 8 no puede correr.
+# Medido en un Ryzen de 16 hilos: 7,5 s.
+[doc("El allocator con dueño único (PoC): sus controles y sus medidas; SKIP con menos de 8 CPU")]
+alloc-dueno-test: build-alloc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    if (( $(nproc) < 8 )); then echo "SKIP: alloc_dueno fija hilos a las CPU 0 a 7 y acá hay $(nproc)"; exit 77; fi
+    b=tests/alloc/target/x86_64-unknown-linux-midland/release/alloc_dueno
+    echo "==> kernel $(uname -r) · $(nproc) CPU · $(grep -ow -m1 pku /proc/cpuinfo || echo 'sin pku') · carga $(cut -d' ' -f1-3 /proc/loadavg)"
+    rc=0; timeout 900 "$b" || rc=$?
+    (( rc == 0 )) || { echo "FALLA: alloc_dueno salió $rc" >&2; exit 1; }
+
+# RFC 0004 §6, paso 4: la cola MPSC de los free remotos y las corridas de la arena (src/alloc/{queue,runs}.rs) en el
+# host, con Miri (comportamiento indefinido, con hilos) y loom (todas las intercalaciones de la cola), cada una con su
+# control que tiene que fallar. Lo que no pueden probar (rseq en asm! y las syscalls) lo prueba malloc-midland-test.
+# Miri pide nightly: fijado por fecha. Para usar otro ya instalado: `MALLOC_NIGHTLY=nightly just malloc-logica`.
+malloc_nightly := env("MALLOC_NIGHTLY", "nightly-2026-12-01")
+
+[doc("Miri y loom sobre la lógica pura del malloc de Midland (herramienta del host)")]
+malloc-logica:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    n="{{malloc_nightly}}"
+    if ! rustup run "$n" cargo miri --version >/dev/null 2>&1; then
+      echo "SKIP: falta el toolchain $n con Miri: rustup toolchain install $n --profile minimal --component miri,rust-src"; exit 77
+    fi
+    # Desde `/`: adentro del repo, .cargo/config.toml la compilaría para el target propio.
+    cd /
+    t="{{root}}/build/malloc-logica"; mkdir -p "$t"
+    paso() {  # paso <nombre> <target dir> <cargo args…>: corre y exige que haya pasado al menos una prueba
+      local nombre=$1 dir=$2; shift 2
+      echo "==> $nombre"
+      CARGO_TARGET_DIR="$dir" cargo "+$n" "$@" --manifest-path "{{root}}/tools/malloc-logica/Cargo.toml" --locked --lib 2>&1 | tee "$t/salida.txt"
+      grep -qE '^test result: ok\. [1-9][0-9]* passed' "$t/salida.txt" || { echo "FALLA: $nombre no corrió ninguna prueba" >&2; exit 1; }
+    }
+    paso "las pruebas en el host" "$t" test --release
+    paso "Miri" "$t" miri test
+    RUSTFLAGS="--cfg loom" paso "loom" "$t-loom" test --release
+    echo "malloc-logica: OK"
+
+# ─────────────────────────────────────────────────────────────
+# El SDK de la libc de Midland (midlanx/libc): el sysroot, libmidland-c.a y los headers. Lo piden las pruebas que se
+# enlazan con C: las de la raíz de tests/ y las de tests/c.
+#
+# TODAVÍA NO TIENE RELEASE. Para enchufarlo cuando lo tenga: fijar acá abajo la versión y el sha256 del tarball, y
+# escribir la descarga en `sdk-bajar`. Con eso el CI prende solo el job `pruebas-libc`. Mientras tanto, en local:
+#   MIDLANX_SDK=<dir>/midlanx-sdk-<versión>-x86_64-linux just test
+# ─────────────────────────────────────────────────────────────
+
+sdk_version := ""
+sdk_sha256 := ""
+sdk_nombre := "midlanx-sdk-" + sdk_version + "-x86_64-linux"
+sdk_dir := env("MIDLANX_SDK", root / "build" / "sdk" / sdk_nombre)
+
+[doc("Baja el SDK fijado y lo instala en build/sdk (falla: todavía no tiene release)")]
+sdk-bajar:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "{{sdk_version}}" && -n "{{sdk_sha256}}" ]] || { echo "FALLA: el SDK de midlanx/libc todavía no tiene release: faltan sdk_version y sdk_sha256 en el justfile" >&2; exit 1; }
+    # Acá va la descarga de {{sdk_nombre}}.tar.zst a build/sdk/, y después:
+    #   just sdk-instalar build/sdk/{{sdk_nombre}}.tar.zst
+    echo "FALLA: el SDK está fijado en {{sdk_version}} pero nadie escribió su descarga (receta sdk-bajar)" >&2; exit 1
+
+[doc("Verifica un tarball del SDK contra sdk_sha256 y lo desempaqueta en build/sdk")]
+sdk-instalar tarball:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "{{sdk_version}}" && -n "{{sdk_sha256}}" ]] || { echo "FALLA: faltan sdk_version y sdk_sha256 en el justfile: no hay contra qué verificar" >&2; exit 1; }
+    echo "{{sdk_sha256}}  {{tarball}}" | sha256sum -c -
+    mkdir -p "{{root}}/build/sdk"
+    tar --zstd -xf "{{tarball}}" -C "{{root}}/build/sdk"
+    [[ -d "{{root}}/build/sdk/{{sdk_nombre}}/sysroot" ]] || { echo "FALLA: el tarball no trae {{sdk_nombre}}/sysroot" >&2; exit 1; }
+    echo "==> SDK en build/sdk/{{sdk_nombre}}"
+
+# `necesita_sdk`, con S=<el SDK>: deja s (el sysroot) y las funciones `cc` (C23 contra los headers del SDK) y `enlazar
+# <salida> <objetos…>` (estático, en el orden de enlace de la isla: libmidland-c.a antes que libc.a). Si falta el SDK,
+# falla y dice qué hacer; nunca se saltea en silencio. clang 23 con la versión en el nombre, como lo pide el SDK.
+_sdk_fn := '''
+necesita_sdk() {
+  s="$S/sysroot"
   local f
-  for f in "$s/lib/crt1.o" "$s/lib/libc.a" "$s/lib/libclang_rt.builtins-x86_64.a"; do
-    [[ -f "$f" ]] || { echo "FALLA: falta $f: corré 'just llvm-libc' en core/libc" >&2; exit 1; }
+  for f in "$s/lib/crt1.o" "$s/lib/libc.a" "$s/lib/libmidland-c.a" "$s/lib/libclang_rt.builtins-x86_64.a" "$S/overlays"; do
+    [[ -e "$f" ]] || { echo "FALLA: falta $f: el SDK de midlanx/libc todavía no tiene release; apuntá MIDLANX_SDK a uno armado con 'just sdk' en ese repo" >&2; exit 1; }
   done
-  if [[ "${1:-}" == cxx && ! -f "$s/lib/libc++.a" ]]; then echo "FALLA: falta $s/lib/libc++.a: corré 'just libcxx' en core/libc" >&2; exit 1; fi
-  [[ -f "$mc" ]] || { echo "FALLA: falta $mc: corré 'just libc' en core/libc" >&2; exit 1; }
+  command -v clang-23 >/dev/null || { echo "FALLA: falta clang-23 (lo pide el SDK)" >&2; exit 1; }
+}
+cc() {
+  clang-23 --target=x86_64-unknown-linux-llvm -std=c23 -O2 -Wall -Wextra -Werror -nostdlibinc \
+    -I"$S/overlays" -isystem"$s/include" "$@"
+}
+enlazar() {
+  local out=$1; shift
+  clang-23 --target=x86_64-unknown-linux-llvm -fuse-ld=lld -static -nostdlib -o "$out" \
+    "$s/lib/crt1.o" "$s/lib/crti.o" "$@" "$s/lib/libmidland-c.a" "$s/lib/libc.a" "$s/lib/libm.a" \
+    "$s/lib/libclang_rt.builtins-x86_64.a" "$s/lib/crtn.o"
+  just check-estatico "$out"
 }
 '''
 
@@ -64,91 +250,57 @@ varias() {
 '''
 
 # ─────────────────────────────────────────────────────────────
-# Compilar
+# Las pruebas enlazadas con la libc de Midland, contra el kernel real. Input (fase 4): teclado y mouse directo de
+# evdev (/dev/input/event*), sin libinput, sin libevdev, sin udev: en C23 (tests/c/input) y en Rust con midlanx-core
+# (tests/input_*, el oráculo b). Los tipos de DRM con dueño (kms_types_*), el bucle de eventos (event_loop), los
+# sockets SOCK_SEQPACKET (seqpacket) y el reloj por el vDSO (vdso_clock). Resultados en docs/12.
 # ─────────────────────────────────────────────────────────────
 
-[doc("Compila midland-kernel y sus pruebas (staticlib) para el target propio")]
-build:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{root}}"
-    export PATH="$HOME/.cargo/bin:$PATH"
-    RUSTC_BOOTSTRAP=1 cargo build --release --workspace
-
-# ─────────────────────────────────────────────────────────────
-# Las pruebas contra el kernel real. Input (fase 4): teclado y mouse directo de evdev (/dev/input/event*), sin
-# libinput, sin libevdev, sin udev: en C23 (tests/c/input) y en Rust con midland-kernel (tests/input_*, el
-# oráculo b). Los tipos de DRM con dueño (kms_types_*), el bucle de eventos (event_loop), los sockets
-# SOCK_SEQPACKET (seqpacket) y el reloj por el vDSO (vdso_clock). Resultados en docs/12.
-# ─────────────────────────────────────────────────────────────
-# Compila tests/c/input/<name>.c junto con evdev.c, estático contra la libc de core/libc (sin radv),
-# y lo corre. Sale 77 (SKIP) cuando no ve dispositivos o no tiene permiso: en el sandbox de Claude
-# Code y por SSH, /dev/input no es accesible.
-[doc("Compila y corre una prueba de input (tests/c/input/<name>.c) sobre la libc de core/libc")]
+# Compila tests/c/input/<name>.c junto con evdev.c, estático contra la libc de Midland, y lo corre: input_decode,
+# input_uinput, input_probe o loop_bench. Sale 77 (SKIP) cuando no ve dispositivos o no tiene permiso.
+[doc("Compila y corre una prueba de input en C23 (tests/c/input/<name>.c) sobre la libc de Midland")]
 input-test name *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    {{_libc_fn}}
-    L="{{libc_dir}}"; necesita_libc
-    out="$PWD/build/input-tests"
-    mkdir -p "$out"
-    cflags=(--target=x86_64-unknown-linux-llvm -std=c23 -O2 -Wall -Wextra -Werror
-      -nostdinc -I"$inc" -isystem"$s/include" -idirafter"$(clang -print-resource-dir)/include")
-    clang "${cflags[@]}" -c tests/c/input/evdev.c -o "$out/evdev.o"
-    clang "${cflags[@]}" -c "tests/c/input/{{name}}.c" -o "$out/{{name}}.o"
-    clang --target=x86_64-unknown-linux-llvm -fuse-ld=lld -static -nostdlib -o "$out/{{name}}" \
-      "$s/lib/crt1.o" "$s/lib/crti.o" "$out/{{name}}.o" "$out/evdev.o" \
-      "$mc" "$s/lib/libc.a" "$s/lib/libm.a" \
-      "$s/lib/libclang_rt.builtins-x86_64.a" "$s/lib/crtn.o"
-    bin="$out/{{name}}"
-    readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' && { echo "FALLA: el binario es dinámico" >&2; exit 1; }
-    echo "==> $bin: $(stat -c %s "$bin") bytes, estático"
-    rc=0; "$bin" {{args}} || rc=$?
-    # SKIP es 77 hasta el final (regla 5): quien llama decide; nunca se informa como OK.
+    {{_sdk_fn}}
+    S="{{sdk_dir}}"; necesita_sdk
+    out="$PWD/build/input-tests"; mkdir -p "$out"
+    cc -c tests/c/input/evdev.c -o "$out/evdev.o"
+    cc -c "tests/c/input/{{name}}.c" -o "$out/{{name}}.o"
+    enlazar "$out/{{name}}" "$out/{{name}}.o" "$out/evdev.o"
+    rc=0; "$out/{{name}}" {{args}} || rc=$?
+    # SKIP es 77 hasta el final: quien llama decide; nunca se informa como OK.
     if (( rc == 77 )); then echo "    SKIP (77): el motivo está en la línea de arriba"; fi
     exit $rc
 
-# Las pruebas de input sin intervención: la decodificación (sin dispositivos), el ida y vuelta por
-# un dispositivo virtual de uinput (pide /dev/uinput) y el listado de dispositivos reales. Corre las tres:
-# sale 1 si alguna falla, 77 si ninguna falla y alguna no pudo correr, 0 si pasan todas.
-[doc("Pruebas de input: decodificación, ida y vuelta por uinput y listado de dispositivos")]
+# La decodificación (sin dispositivos), el ida y vuelta por un dispositivo virtual de uinput (pide /dev/uinput) y el
+# listado de dispositivos reales.
+[doc("Pruebas de input en C23: decodificación, ida y vuelta por uinput y listado de dispositivos")]
 input-check:
     #!/usr/bin/env bash
     set -uo pipefail
     {{_varias_fn}}
     varias input-test input_decode input_uinput input_probe
 
-# Compila el crate tests/<name> (staticlib, miembro del workspace), lo enlaza estático con la libc de core/libc
-# y lo corre: input_decode, input_uinput, input_probe, kms_types_mem, kms_types_card0, event_loop, seqpacket o
-# vdso_clock. Sale 77 (SKIP) si la prueba no pudo correr en el entorno (sin dispositivos, sin card0).
-[doc("Prueba de midland-kernel contra el kernel real (tests/<name>, staticlib) enlazada con la libc de core/libc")]
+# Compila el crate tests/<name> (staticlib, miembro del workspace), lo enlaza estático con la libc de Midland y lo
+# corre: input_decode, input_uinput, input_probe, kms_types_mem, kms_types_card0, event_loop, seqpacket o vdso_clock.
+# Sale 77 (SKIP) si la prueba no pudo correr en el entorno (sin dispositivos, sin card0).
+[doc("Una prueba de midlanx-core (tests/<name>) enlazada con la libc de Midland, contra el kernel real")]
 rust-input-test name *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    export PATH="$HOME/.cargo/bin:$PATH"
-    {{_libc_fn}}
-    L="{{libc_dir}}"; necesita_libc
-    # midland-uapi viene por git (core/uapi, feat/poc); en el árbol, el [patch] lo toma de la carpeta.
-    RUSTC_BOOTSTRAP=1 cargo build --release -p "{{name}}"
-    lib="$PWD/target/x86_64-unknown-linux-midland/release/lib{{name}}.a"
-    [[ -f "$lib" ]] || { echo "FALLA: falta $lib" >&2; exit 1; }
-    out="$PWD/build/rust-input-tests"
-    mkdir -p "$out"
-    clang --target=x86_64-unknown-linux-llvm -fuse-ld=lld -static -nostdlib -o "$out/{{name}}" \
-      "$s/lib/crt1.o" "$s/lib/crti.o" "$lib" \
-      "$mc" "$s/lib/libc.a" "$s/lib/libm.a" \
-      "$s/lib/libclang_rt.builtins-x86_64.a" "$s/lib/crtn.o"
-    bin="$out/{{name}}"
-    readelf -lW "$bin" | grep -qE 'INTERP|DYNAMIC' && { echo "FALLA: el binario es dinámico" >&2; exit 1; }
-    echo "==> $bin: $(stat -c %s "$bin") bytes, estático"
-    rc=0; "$bin" {{args}} || rc=$?
-    # SKIP es 77 hasta el final (regla 5): quien llama decide; nunca se informa como OK.
+    {{_sdk_fn}}
+    S="{{sdk_dir}}"; necesita_sdk
+    cargo build --release --locked -p "{{name}}"
+    out="$PWD/build/rust-input-tests"; mkdir -p "$out"
+    enlazar "$out/{{name}}" "$PWD/target/x86_64-unknown-linux-midland/release/lib{{name}}.a"
+    rc=0; "$out/{{name}}" {{args}} || rc=$?
+    # SKIP es 77 hasta el final: quien llama decide; nunca se informa como OK.
     if (( rc == 77 )); then echo "    SKIP (77): el motivo está en la línea de arriba"; fi
     exit $rc
 
-# Las tres pruebas de input, en Rust: decodificación, ida y vuelta por uinput y listado de dispositivos.
 [doc("Pruebas de input en Rust (oráculo b): las tres de input-check")]
 rust-input-check:
     #!/usr/bin/env bash
@@ -213,233 +365,161 @@ vdso-clock-test:
     done
     echo "OK"
 
-
-# Las pruebas en Rust que no piden intervención: input, los tipos de KMS (kms_types_card0 sale 77 sin card0), el
-# bucle de eventos y seqpacket. 1 si alguna falla, 77 si ninguna falla y alguna no pudo correr.
-[doc("Todas las pruebas de midland-kernel en Rust (las que no pueden correr salen SKIP)")]
+# Las pruebas en Rust que no piden intervención: input, los tipos de KMS (kms_types_card0 sale 77 sin --card0), el
+# bucle de eventos, seqpacket y el reloj. 1 si alguna falla, 77 si ninguna falla y alguna no pudo correr.
+[doc("Las 8 pruebas de tests/ en Rust, con la libc de Midland (las que no pueden correr salen SKIP)")]
 test:
     #!/usr/bin/env bash
     set -uo pipefail
     {{_varias_fn}}
     varias rust-input-test input_decode input_uinput input_probe kms_types_mem kms_types_card0 event_loop seqpacket vdso_clock
 
-# La suite de core/kernel: las pruebas contra el kernel real, en C y en Rust, el reloj por el vDSO con su
-# control y las reglas duras. Lo que no puede correr en el entorno sale SKIP (77), nunca OK.
-[doc("La suite de core/kernel: input, KMS, eventos, seqpacket, vDSO y check (build/suite.txt)")]
+# ─────────────────────────────────────────────────────────────
+# Todo junto
+# ─────────────────────────────────────────────────────────────
+
+# Para el CI: corre `just <receta>` y, si sale 77, lo deja a la vista como SKIP (un aviso y una línea en el resumen
+# del job) sin cortar el job. Cualquier otro error corta. En local, llamar a la receta directo.
+[doc("Para el CI: corre una receta que puede salir 77 y muestra el SKIP como SKIP")]
+ci-prueba +receta:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    salida=$(mktemp); trap 'rm -f "$salida"' EXIT
+    rc=0; just {{receta}} 2>&1 | tee "$salida" || rc=$?
+    case $rc in
+      0) estado=OK motivo="" ;;
+      77) estado=SKIP; motivo=$(grep -m1 SKIP "$salida" || echo "la receta salió 77 sin decir por qué") ;;
+      *) estado=FALLA motivo="rc $rc" ;;
+    esac
+    if [[ "$estado" == SKIP ]]; then echo "::warning title=SKIP {{receta}}::no corrió: $motivo"; fi
+    echo "######## $estado {{receta}} $motivo"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then echo "- **$estado** \`just {{receta}}\` $motivo" >> "$GITHUB_STEP_SUMMARY"; fi
+    [[ "$estado" != FALLA ]] || exit "$rc"
+
+# Una por una con ci-prueba, para que el resumen del job diga cuál corrió y cuál quedó SKIP. Pide el SDK (arriba).
+[doc("Para el CI: las pruebas enlazadas con la libc de Midland, en Rust y en C23, cada una con su resultado")]
+ci-pruebas-libc:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    fallas=0
+    for n in input_decode input_uinput input_probe kms_types_mem kms_types_card0 event_loop seqpacket vdso_clock; do
+      just ci-prueba rust-input-test "$n" || fallas=$((fallas + 1))
+    done
+    for n in input_decode input_uinput input_probe; do just ci-prueba input-test "$n" || fallas=$((fallas + 1)); done
+    (( fallas == 0 )) || { echo "FALLA: $fallas pruebas" >&2; exit 1; }
+
+# Corre los pasos sin cortar en el primero: `paso <nombre> <comando…>`, y al final `resumen` (1 si algo falló).
+_pasos_fn := '''
+lineas=(); fallas=0
+paso() {
+  local n=$1 rc=0; shift
+  echo; echo "######## $n"
+  "$@" || rc=$?
+  echo "######## $n: rc=$rc"
+  if (( rc == 0 )); then lineas+=("OK     $n")
+  elif (( rc == 77 )); then lineas+=("SKIP   $n")
+  else lineas+=("FALLA  $n (rc $rc)"); fallas=$((fallas + 1)); fi
+}
+resumen() {
+  echo; echo "######## resumen"
+  printf '%s\n' "${lineas[@]}"
+  echo "######## $fallas fallas"
+  (( fallas == 0 ))
+}
+'''
+
+[doc("Lo que corre el CI en cada PR, en local y con un resumen al final")]
+ci:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    {{_pasos_fn}}
+    for r in fmt-check clippy check build malloc-midland-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
+    resumen
+
+[doc("Todo: lo del CI, las pruebas enlazadas con la libc de Midland y los controles con bpftrace (build/suite.txt)")]
 suite:
     #!/usr/bin/env bash
     set -uo pipefail
-    cd "{{ root }}"
-    export PATH="$HOME/.cargo/bin:$PATH"
+    cd "{{root}}"
     mkdir -p build
     exec > >(tee build/suite.txt) 2>&1
-    resumen=(); fallas=0
-    paso() {
-      local n=$1 rc=0; shift
-      echo; echo "######## $n"
-      "$@" || rc=$?
-      echo "######## $n: rc=$rc"
-      if (( rc == 0 )); then resumen+=("OK     $n")
-      elif (( rc == 77 )); then resumen+=("SKIP   $n")
-      else resumen+=("FALLA  $n (rc $rc)"); fallas=$((fallas + 1)); fi
-    }
-    echo "# just suite (core/kernel), $(date -Is), HEAD $(git rev-parse --short HEAD), $(whoami)"
+    {{_pasos_fn}}
+    echo "# just suite, $(date -Is), HEAD $(git rev-parse --short HEAD)"
+    for r in fmt-check clippy check build malloc-midland-test malloc-reloj-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
     for n in input_decode input_uinput input_probe kms_types_mem kms_types_card0 event_loop seqpacket; do
       paso "rust-input-test $n" just rust-input-test "$n"
     done
     paso "vdso-clock-test (el reloj por el vDSO, con su control de syscalls)" just vdso-clock-test
     for n in input_decode input_uinput input_probe; do paso "input-test $n (C23)" just input-test "$n"; done
-    paso "just check" just check
-    echo; echo "######## resumen"
-    printf '%s\n' "${resumen[@]}"
-    echo "######## $fallas fallas · salida entera en build/suite.txt"
-    (( fallas == 0 ))
+    resumen
 
 # ─────────────────────────────────────────────────────────────
-# Lo común a los repos de core: las reglas duras, el toolchain igual en todo el árbol y el Cargo.lock.
+# Las reglas duras
 # ─────────────────────────────────────────────────────────────
 
-# Corre todas las verificaciones de reglas duras, y que el toolchain y el target sean los de core/uapi.
-check: check-no-libc check-no-gnu-target check-igual-al-arbol
+[doc("Las reglas duras: ninguna libc entre las dependencias y ningún target -gnu")]
+check: check-no-libc check-no-gnu-target
     @echo "==> reglas duras OK"
 
-# rust-toolchain.toml y el target propio (targets/x86_64-unknown-linux-midland.json) son copias en cada repo:
-# un enlace a otro repo se rompe en silencio (el PoC de estructura vio a rustup caer a stable sin avisar). La
-# fuente es core/uapi; esto falla si la copia de este repo es distinta. Fuera del árbol no puede comparar: falla.
-[doc("Que rust-toolchain.toml y el target propio sean iguales a los de core/uapi")]
-check-igual-al-arbol:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{root}}"
-    u="{{arbol}}/core/uapi"
-    [[ -f "$u/rust-toolchain.toml" ]] || { echo "FALLA: no está core/uapi en el árbol ($u): no se pudo comparar el toolchain" >&2; exit 1; }
-    fail=0
-    for par in "rust-toolchain.toml rust-toolchain.toml" \
-               "targets/x86_64-unknown-linux-midland.json generator/targets/x86_64-unknown-linux-midland.json"; do
-      set -- $par
-      if [[ "$(realpath "$1")" == "$(realpath "$u/$2")" ]]; then echo "    $1: es la fuente (core/uapi)"; continue; fi
-      if cmp -s "$1" "$u/$2"; then echo "    $1: igual a core/uapi/$2"
-      else echo "FALLA: $1 no es igual a core/uapi/$2" >&2; diff "$u/$2" "$1" >&2 || true; fail=1; fi
-    done
-    exit $fail
-
-# El Cargo.lock que se commitea es el de GitLab. En el árbol, el [patch] de ~/midland2/.cargo/config.toml lo
-# reescribe (saca las líneas `source` de los crates parchados): esto lo regenera con cargo corriendo desde
-# `/`, fuera del árbol (cargo busca su config subiendo desde el directorio actual, no desde el manifiesto), así
-# que resuelve contra https://gitlab.com/midland2/…, y después verifica que resuelva con --locked.
-[doc("Regenera el Cargo.lock contra GitLab (sin el [patch] del árbol) y lo verifica con --locked")]
-lock:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export PATH="$HOME/.cargo/bin:$PATH" CARGO_NET_GIT_FETCH_WITH_CLI=true
-    # Desde `/`, rustup no ve el rust-toolchain.toml del repo: se le pasa el canal explícito.
-    export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' "{{root}}/rust-toolchain.toml")
-    cd /
-    for m in Cargo.toml; do
-      man="{{root}}/$m"; lk="$(dirname "$man")/Cargo.lock"
-      echo "==> $m"
-      # Sólo se mueven los crates de midland2 (al último commit de su rama); lo de crates.io queda como está.
-      git -C "{{root}}" checkout -q -- "${lk#{{root}}/}" 2>/dev/null || true
-      ps=$(cargo metadata --manifest-path "$man" --format-version 1 2>/dev/null \
-           | python3 -c 'import json,sys; print(" ".join(sorted({"-p "+p["name"] for p in json.load(sys.stdin)["packages"] if (p.get("source") or "").startswith("git+https://gitlab.com/midland2/")})))')
-      if [[ -n "$ps" ]]; then cargo update --manifest-path "$man" --quiet $ps; else cargo generate-lockfile --manifest-path "$man" --quiet; fi
-      cargo metadata --manifest-path "$man" --locked --format-version 1 >/dev/null
-      grep -A2 '^name = "midland-' "$lk" | grep '^source = "git+https://gitlab.com/midland2/' | sort -u | sed 's/^/    /' \
-        || echo "    (sin dependencias de midland2)"
-    done
-
-# Regla 1 — ninguna dependencia puede arrastrar libc, ni transitivamente.
+# Ninguna dependencia de Midland puede arrastrar una libc, ni transitivamente, con ninguna feature ni target. Audita
+# cada workspace del repo. tools/malloc-logica es la excepción, por ser una herramienta del host: loom arrastra el
+# crate libc del host (aprobado por William, 2026-11-20: "desde que gnu no entre al binario estoy ok"). Por eso también
+# se comprueba que ningún otro workspace dependa de ella.
+[doc("Que ningún workspace de Midland dependa de una libc")]
 check-no-libc:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    # Cada workspace de Cargo del repo (trackeado o no, sin build/), por su raíz real
-    # (cargo locate-project). Antes miraba sólo un Cargo.toml en la raíz, que no existe, y
-    # salía "skip" sin auditar nada: un falso OK (regla 5).
-    mapfile -t manifests < <(git ls-files -co --exclude-standard -- '*Cargo.toml' | grep -v '^build/' || true)
-    if (( ${#manifests[@]} == 0 )); then echo "SKIP: no hay ningún Cargo.toml en el repo; nada que auditar"; exit 0; fi
-    export PATH="$HOME/.cargo/bin:$PATH"
-    command -v cargo >/dev/null || { echo "FALLA: hay ${#manifests[@]} Cargo.toml y cargo no está: no se pudo auditar" >&2; exit 1; }
-    declare -A roots=()
-    for m in "${manifests[@]}"; do
-      r=$(cd "$(dirname "$m")" && cargo locate-project --workspace --message-format plain 2>&1) \
-        || { echo "FALLA: cargo locate-project en $m: $r" >&2; exit 1; }
-      roots["$(dirname "$r")"]=1
+    host=tools/malloc-logica
+    lista=$(git ls-files -co --exclude-standard -- '*Cargo.toml')
+    [[ -n "$lista" ]] || { echo "FALLA: git no dio ningún Cargo.toml: no se pudo auditar" >&2; exit 1; }
+    declare -A raices=()
+    while read -r m; do
+      r=$(cd "$(dirname "$m")" && cargo locate-project --workspace --message-format plain)
+      raices["$(dirname "$r")"]=1
+    done <<< "$lista"
+    fallas=0; vista=0
+    for w in $(printf '%s\n' "${!raices[@]}" | sort); do
+      rel=$(realpath --relative-to=. "$w")
+      # Si cargo falla, el check falla: un chequeo que no corre no aprueba.
+      arbol=$(cd "$w" && cargo tree --locked --workspace --all-features --target all -e normal,build --prefix none)
+      crates=$(awk 'NF { print $1 }' <<< "$arbol" | sort -u)
+      libcs=$(grep -xE 'libc|glibc|musl|relibc' <<< "$crates" | tr '\n' ' ' || true)
+      if [[ "$rel" == "$host" ]]; then vista=1; echo "==> $rel: herramienta del host, no entra en ningún binario de Midland (arrastra: ${libcs:-nada})"; continue; fi
+      if [[ -n "$libcs" ]]; then echo "FALLA: $rel arrastra $libcs" >&2; fallas=$((fallas + 1)); fi
+      if grep -qx "$(basename "$host")" <<< "$crates"; then echo "FALLA: $rel depende de $host, que es del host" >&2; fallas=$((fallas + 1)); fi
+      echo "==> $rel: $(wc -l <<< "$crates") crates auditados"
     done
-    banned='^(libc|glibc|musl|relibc)$'
-    # Herramientas del host: corren en la máquina que compila, como clang, y su salida es código
-    # fuente, no un binario de Midland. Pueden compilar para el target -gnu del host (CLAUDE.md: "El
-    # host compila; el resultado no usa nada del host"). Cada una, con su porqué. El check la
-    # imprime en cada corrida y verifica que ningún workspace de Midland dependa de ella.
-    declare -A host_tools=(
-      # El backend del generador de UAPI: lee el IR (JSON) y escribe el crate midland-uapi
-      # (build/midland-ui/midland-uapi) y su oráculo. Lo generado es no_std y no depende de él.
-      [generator/backend-rust]="genera midland-uapi (fuente Rust); corre en el host"
-      # Las pruebas con Miri y loom de la lógica pura del malloc de Midland (RFC 0004 §6, paso 4;
-      # aprobado por William, 2026-11-20: "si instala ambas herramientas. desde que gnu no entre al
-      # binario estoy ok"). Compila los módulos de rust/midland-alloc para el host; loom arrastra el
-      # crate libc del host. Nada de esto entra en un binario: el allocator no depende de este crate.
-      [tools/malloc-logica]="prueba con Miri y loom la cola y las corridas del malloc; corre en el host"
-    )
-    fails=0
-    declare -A trees=()
-    for w in $(printf '%s\n' "${!roots[@]}" | sort); do
-      rel=${w#"$PWD"/}
-      # El target con el que compila: build.target de su .cargo/config.toml, o el host de rustc.
-      # "is not set" = sin build.target (usa el host); cualquier otro error, falla.
-      rc=0; cfg=$(cd "$w" && RUSTC_BOOTSTRAP=1 cargo config get build.target --format json-value \
-                  -Z unstable-options 2>&1) || rc=$?
-      if (( rc == 0 )); then tgt=$(echo "$cfg" | tr -d '"')
-      elif [[ "$cfg" == *"is not set"* ]]; then tgt=$(rustc -vV | sed -n 's/^host: //p')
-      else echo "FALLA: no se pudo leer build.target de $rel: $cfg" >&2; exit 1; fi
-      echo "==> $rel (target: $(basename "$tgt" .json))"
-      before=$fails
-      # Si cargo falla, el check FALLA: un chequeo que no corre no aprueba. Sin --locked: en el árbol, el [patch]
-      # de ~/midland2/.cargo/config.toml reescribe el Cargo.lock (lo audita lo local, que es lo que se va a
-      # commitear), y el lock de GitLab lo verifica `just lock`.
-      if ! tree=$(cd "$w" && RUSTC_BOOTSTRAP=1 cargo tree --offline --workspace -e normal,build --prefix none 2>&1); then
-        echo "FALLA: cargo tree no pudo correr en $rel; no se pudo auditar:" >&2; echo "$tree" | sed 's/^/    /' >&2
-        fails=$((fails + 1)); continue
-      fi
-      trees["$rel"]="$tree"
-      hits=$(echo "$tree" | awk '{print $1}' | sort -u | grep -E "$banned" || true)
-      if [[ -n "$hits" && -n "${host_tools[$rel]:-}" ]]; then
-        echo "    excepción de herramienta del host: $rel arrastra $(echo $hits) del host, y no entra en ningún binario de Midland"
-      elif [[ -n "$hits" ]]; then
-        echo "FALLA: $rel arrastra $(echo $hits):" >&2
-        for c in $hits; do (cd "$w" && RUSTC_BOOTSTRAP=1 cargo tree --offline --workspace -i "$c" -e normal,build 2>&1 | sed 's/^/    /' || true) >&2; done
-        fails=$((fails + 1))
-      fi
-      pat="-linux-"; pat+="gnu"
-      if [[ "$tgt" == *"$pat"* ]]; then
-        if [[ -n "${host_tools[$rel]:-}" ]]; then
-          echo "    excepción de herramienta del host: $rel, target $(basename "$tgt"), no entra en ningún binario de Midland (${host_tools[$rel]})"
-        else
-          echo "FALLA: $rel compila para $tgt (la std de Rust sobre el glibc del host)" >&2
-          fails=$((fails + 1))
-        fi
-      fi
-      (( fails > before )) || echo "    limpio: $(echo "$tree" | awk 'NF{print $1}' | sort -u | wc -l) crates"
-    done
-    # El agujero que deja la excepción: que algún workspace de Midland enlace un crate de una
-    # herramienta del host. Sus paquetes no pueden aparecer en ningún otro árbol.
-    for t in "${!host_tools[@]}"; do
-      # El mapa es el mismo en los cinco repos de core: una herramienta que no es archivo de este repo se
-      # audita en el suyo.
-      if [[ -z "$(git ls-files -- "$t/Cargo.toml")" ]]; then
-        echo "    $t: herramienta del host de otro repo de core, no de este (se audita allá)"; continue
-      fi
-      [[ -n "${trees[$t]:-}" ]] || { echo "FALLA: la herramienta del host $t no está entre los workspaces auditados" >&2; fails=$((fails + 1)); continue; }
-      pkgs=$(cd "$t" && cargo metadata --offline --locked --no-deps --format-version 1 \
-             | python3 -c 'import json,sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["packages"]))')
-      for w in "${!trees[@]}"; do
-        [[ "$w" == "$t" ]] && continue
-        for p in $pkgs; do
-          if echo "${trees[$w]}" | awk '{print $1}' | grep -qx "$p"; then
-            echo "FALLA: $w depende de $p, de la herramienta del host $t" >&2; fails=$((fails + 1))
-          fi
-        done
-      done
-      echo "==> $t ($pkgs): ningún otro workspace de este repo depende de él"
-    done
-    (( fails == 0 )) || { echo "FALLA: $fails problema(s) en los workspaces de Cargo" >&2; exit 1; }
+    (( vista )) || { echo "FALLA: $host no está entre los workspaces auditados" >&2; exit 1; }
+    (( fallas == 0 ))
 
-# Regla 2 — nada de -gnu en los targets.
+[doc("Que ningún archivo de configuración nombre un target -gnu")]
 check-no-gnu-target:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "==> buscando targets -gnu"
     cd "{{root}}"
-    # git ls-files: solo archivos del proyecto (respeta .gitignore y NO entra en
-    # submódulos, así el kernel en linux/ queda afuera). Si git falla, falla el check.
-    files=$(git ls-files -co --exclude-standard -- \
-              '*.toml' '*.json' 'justfile' '*/justfile' '*.yml' '*.yaml' '*.build')
+    lista=$(git ls-files -co --exclude-standard -- '*.toml' '*.json' 'justfile' '*.yml' '*.yaml' '*.build')
+    [[ -n "$lista" ]] || { echo "FALLA: git no dio ningún archivo: no se pudo auditar" >&2; exit 1; }
+    mapfile -t archivos <<< "$lista"
     # El patrón se arma en dos partes para que esta receta no se encuentre a sí misma.
     pat="-linux-"; pat+="gnu"
-    hits=""
-    if [[ -n "$files" ]]; then
-      mapfile -t list <<< "$files"
-      # grep: 0 = hay match, 1 = limpio, 2 = no pudo leer algo. Un archivo
-      # ilegible NO es un archivo limpio: si no se pudo auditar, falla.
-      rc=0; hits=$(grep -Hn -e "$pat" -- "${list[@]}") || rc=$?
-      if (( rc == 2 )); then
-        echo "FALLA: no se pudieron leer todos los archivos; no se pudo auditar." >&2; exit 1
-      fi
-    fi
-    if [[ -n "$hits" ]]; then
-      echo "FALLA: aparece un target -gnu:" >&2; echo "$hits" >&2; exit 1
-    fi
-    echo "    limpio"
+    # grep: 0 = hay match, 1 = limpio, 2 = no pudo leer algo. Un archivo ilegible no es un archivo limpio.
+    rc=0; hits=$(grep -Hn -e "$pat" -- "${archivos[@]}") || rc=$?
+    (( rc != 2 )) || { echo "FALLA: no se pudieron leer todos los archivos; no se pudo auditar" >&2; exit 1; }
+    [[ -z "$hits" ]] || { echo "FALLA: aparece un target -gnu:" >&2; echo "$hits" >&2; exit 1; }
+    echo "==> ningún target -gnu en ${#archivos[@]} archivos"
 
-# Instala los git hooks que hacen cumplir las reglas duras.
+[doc("Instala el hook de git que corre las reglas duras antes de cada commit")]
 install-hooks:
     #!/usr/bin/env bash
     set -euo pipefail
-    hook="{{root}}/.git/hooks/pre-commit"
+    cd "{{root}}"
+    hook="$(git rev-parse --git-path hooks)/pre-commit"
     printf '#!/usr/bin/env bash\nexec just check\n' > "$hook"
     chmod +x "$hook"
     echo "==> instalado $hook"
 
+# ─────────────────────────────────────────────────────────────
 # Medir (plan del PoC, "Cómo se mide": Systems Performance, de Brendan Gregg). perf y bpftrace son las
 # copias con capacidades de /usr/local/libexec/midland-perf/ (grupo midland-perf; las arma
 # /usr/local/sbin/midland-perf-setup): miden el kernel y el espacio de usuario sin bajar
