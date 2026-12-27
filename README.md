@@ -24,6 +24,7 @@ Los comandos viven en el `justfile` (`just` los lista), y el CI corre esas misma
 ```bash
 just build                # el crate y las pruebas de tests/
 just malloc-midland-test  # el malloc contra el kernel real, sin libc (pide un kernel >= 6.13)
+just c-abi-test           # las funciones midlanx_* que usa la libc de Midland: memoria, threads y fork
 just malloc-logica        # la lógica pura del malloc con Miri y loom, en el host
 just ci                   # lo que corre el CI en cada PR: formato, clippy, reglas duras, compilar y lo de arriba
 ```

@@ -72,6 +72,39 @@ mod pruebas {
         assert_eq!(q.pop(), None);
     }
 
+    /// `fork` con un productor a mitad de `try_push`: reservó la casilla y en el hijo no existe para publicarla.
+    #[test]
+    fn cola_despues_de_fork() {
+        let armar = || {
+            let q: Queue<8> = Queue::new();
+            // Que las posiciones hayan dado la vuelta.
+            for v in 0..20 {
+                assert!(q.try_push(v));
+                assert_eq!(q.pop(), Some(v));
+            }
+            assert!(q.try_push(1));
+            q.reserve_unpublished();
+            assert!(q.try_push(2));
+            q
+        };
+        let q = armar();
+        let mut v = Vec::new();
+        assert_eq!(
+            q.reset_after_fork(|x| v.push(x)),
+            1,
+            "la casilla sin publicar se saltea"
+        );
+        assert_eq!(v, [1, 2], "lo publicado sale todo, en orden");
+        for v in 0..100 {
+            assert!(q.try_push(v));
+            assert_eq!(q.pop(), Some(v));
+        }
+        // El control: sin arreglarla, la cola queda detenida en la casilla que nadie va a publicar.
+        let q = armar();
+        assert_eq!(q.pop(), Some(1));
+        assert_eq!(q.pop(), None, "el 2 está atrás y no sale nunca");
+    }
+
     // ── Las corridas de la arena, contra un modelo ──
 
     struct Rng(u64);

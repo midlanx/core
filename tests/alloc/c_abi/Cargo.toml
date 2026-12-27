@@ -1,0 +1,16 @@
+[package]
+name = "c_abi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Las funciones midlanx_* (src/c_abi.rs) usadas como las usa C, sin libc: memoria, threads y fork, cada garantía con su control"
+
+[[bin]]
+name = "c_abi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+midland-uapi.workspace = true
+midlanx-core = { workspace = true, features = ["c-abi"] }

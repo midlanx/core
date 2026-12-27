@@ -106,6 +106,7 @@ jobs:
       - run: rustup component add rust-src
       - run: just build-alloc
       - run: just malloc-midland-test
+      - run: just c-abi-test
       # SKIP en los runners de 4 CPU: fija hilos a las CPU 0 a 7.
       - run: just ci-prueba alloc-dueno-test
 

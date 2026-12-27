@@ -59,6 +59,22 @@ pub fn register() -> Result<()> {
     Ok(())
 }
 
+/// Le saca al kernel el área de este thread, si la registró. Ver [`crate::alloc::rseq::unregister`].
+pub(crate) fn unregister() {
+    if cpu_id() != u32::MAX
+        && let Some(rseq) = Rseq::sondear()
+    {
+        unsafe {
+            rseq.rseq(
+                area() as *mut midland_uapi::types::rseq,
+                ORIG_RSEQ_SIZE,
+                midland_uapi::consts::RSEQ_FLAG_UNREGISTER as i32,
+                RSEQ_SIG,
+            )
+        };
+    }
+}
+
 /// La CPU actual según el área de rseq (sin syscall). `u32::MAX` si no está registrada.
 #[inline]
 pub fn cpu_id() -> u32 {

@@ -3,7 +3,7 @@
 # las pruebas de la raíz, que prenden la feature rt de midlanx-core (Cargo la prendería también acá).
 [workspace]
 resolver = "3"
-members = ["malloc_midland", "alloc_dueno"]
+members = ["malloc_midland", "alloc_dueno", "c_abi"]
 
 [workspace.dependencies]
 midland-uapi = "0.1.0-rc.1"

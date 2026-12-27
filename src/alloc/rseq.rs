@@ -92,6 +92,25 @@ pub fn register() -> bool {
     }
 }
 
+/// Le saca al kernel el área de este hilo. Es lo último que hace con el malloc un hilo que va a desmapear su propio
+/// TLS: el kernel escribe en el área cada vez que lo vuelve a correr, y ahí ya no habría memoria.
+pub(crate) fn unregister() {
+    unsafe {
+        let a = area_ptr();
+        if (*a).reg == 1
+            && let Some(s) = Rseq::sondear()
+        {
+            s.rseq(
+                area(),
+                core::mem::size_of::<rseq>() as u32,
+                midland_uapi::consts::RSEQ_FLAG_UNREGISTER as i32,
+                RSEQ_SIG,
+            );
+            (*a).reg = 2;
+        }
+    }
+}
+
 /// La ranura actual (puede cambiar en cualquier momento fuera de una sección); `u32::MAX` sin rseq.
 #[inline(always)]
 pub fn current_slot() -> u32 {

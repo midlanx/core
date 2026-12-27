@@ -28,17 +28,21 @@
 //!   `CLONE_CHILD_CLEARTID` hace que el kernel lo ponga en 0 y haga `FUTEX_WAKE` cuando el thread
 //!   termina, después de su último uso de la pila. Quien hace join duerme en ese futex y recién
 //!   entonces desmapea la región.
+//! - **La puerta de C** ([`spawn_raw`], para la libc): la misma creación, con una función y un argumento de C, pila
+//!   propia o dada por quien llama, y *detach*. Un thread de Rust no se puede soltar; uno de C sí, y entonces él mismo
+//!   desmapea su región al terminar ([`unmap_self`]).
 //! - **Sin heap:** la closure y el resultado van en el `Packet`, dentro de la misma región.
 
 use crate::mem::{Mapping, PAGE};
 use crate::{Result, check, errno};
 use core::arch::asm;
 use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
 use midland_uapi::consts::{
     ARCH_SET_FS, CLONE_CHILD_CLEARTID, CLONE_FILES, CLONE_FS, CLONE_PARENT_SETTID, CLONE_SETTLS, CLONE_SIGHAND,
-    CLONE_SYSVSEM, CLONE_THREAD, CLONE_VM, EINVAL, FUTEX_WAIT, MAP_STACK, PROT_NONE,
+    CLONE_SYSVSEM, CLONE_THREAD, CLONE_VM, EDEADLK, EINVAL, FUTEX_WAIT, MAP_STACK, PROT_NONE, SIG_BLOCK,
 };
 use midland_uapi::raw;
 use midland_uapi::types::clone_args;
@@ -54,7 +58,9 @@ pub struct Tcb {
     /// `%fs:0x10`: [`TCB_MAGIC`], la marca de un thread de Midland (contrato del gancho v2, G4). La
     /// isla de la libc la lee para saber quién creó el thread; en uno de LLVM, `0x08-0x27` vale 0.
     magic: u64,
-    _pad1: [u64; 2],
+    /// `%fs:0x18`: el [`RawThread`] si lo creó [`spawn_raw`]; nulo en los demás.
+    raw: *mut RawThread,
+    _pad1: u64,
     /// `%fs:0x28`: el canario de la pila. Lo leen los prólogos con `-fstack-protector` (C de la
     /// libc, de Mesa, el runtime de Swift); es el mismo en todos los threads y no comparte la
     /// palabra con nada.
@@ -175,7 +181,8 @@ unsafe fn setup_tls(tp: *mut u8, canary: u64) -> *mut Tcb {
             tid: AtomicU32::new(0),
             _pad0: 0,
             magic: TCB_MAGIC,
-            _pad1: [0; 2],
+            raw: core::ptr::null_mut(),
+            _pad1: 0,
             canary,
             _pad2: [0; 10],
             rseq: crate::rseq::RseqArea::new(),
@@ -356,8 +363,58 @@ fn finish_current() -> ! {
         None if libc_present() => die(MSG_SIN_GANCHO),
         None => {}
     }
+    let r = current_raw_thread();
+    if !r.is_null() {
+        // Desde acá, quien haga join o detach espera a que el kernel limpie el tid y desmapea él. Si ya lo soltaron,
+        // no hay nadie que lo haga: le toca a este thread.
+        let state = unsafe { &(*r).state };
+        if state
+            .compare_exchange(JOINABLE, EXITING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            unsafe { unmap_self((*r).map, (*r).map_len) }
+        }
+    }
     // Sólo este thread; el kernel limpia el tid y despierta al join.
     unsafe { raw::exit(0) }
+}
+
+/// El final de un thread soltado: desmapea la región donde están su pila y su TLS, y termina. No puede hacerlo otro,
+/// porque nadie lo espera. Antes le saca al kernel todo lo que apunta ahí adentro:
+/// - las señales: un manejador correría sobre la pila que ya no está;
+/// - las áreas de rseq, que el kernel escribe cada vez que vuelve a correr el thread;
+/// - la dirección del tid (`set_tid_address`), donde al terminar escribe un 0: si otro `mmap` tomó el lugar, el 0
+///   caería en memoria ajena.
+///
+/// # Safety
+/// Es el último paso del thread actual, y `map..map+len` es su región.
+unsafe fn unmap_self(map: *mut u8, len: usize) -> ! {
+    unsafe {
+        let mut all = midland_uapi::types::sigset_t { sig: [u64::MAX] };
+        raw::rt_sigprocmask(SIG_BLOCK as i32, &mut all, core::ptr::null_mut(), 8);
+        crate::alloc::rseq::unregister();
+        crate::rseq::unregister();
+        // A mano: después del munmap no hay pila, así que no puede haber ni una llamada ni una variable en memoria.
+        asm!(
+            "xor edi, edi",
+            "mov eax, 218", // __NR_set_tid_address
+            "syscall",
+            "mov rdi, r12",
+            "mov rsi, r13",
+            "mov eax, 11", // __NR_munmap
+            "syscall",
+            "test rax, rax",
+            "jnz 2f",
+            "xor edi, edi",
+            "mov eax, 60", // __NR_exit
+            "syscall",
+            "2:",
+            "ud2",
+            in("r12") map,
+            in("r13") len,
+            options(noreturn, nostack)
+        )
+    }
 }
 
 const MSG_SIN_GANCHO: &[u8] = b"midland-kernel: hay libc (pthread_key_create) pero falta midland_guest_thread_exit: un thread de Midland no puede terminar sin el gancho de la isla\n";
@@ -416,6 +473,289 @@ unsafe fn clone3_thread(args: *mut clone_args, entry: extern "C" fn(*mut u8) -> 
     ret
 }
 
+/// Pone en marcha el thread de `tcb`: `entry(arg)` sobre la pila `[stack, stack + stack_size)`. Devuelve el tid.
+///
+/// # Safety
+/// `tcb` lo armó [`setup_tls`], la pila es suya y termina alineada a 16, y todo vive hasta que el kernel limpie el tid.
+unsafe fn start(
+    tcb: *mut Tcb,
+    stack: *mut u8,
+    stack_size: usize,
+    entry: extern "C" fn(*mut u8) -> !,
+    arg: *mut u8,
+) -> Result<u32> {
+    let tid_ptr = unsafe { (*tcb).tid.as_ptr() } as u64;
+    let mut args = clone_args {
+        flags: (CLONE_VM
+            | CLONE_FS
+            | CLONE_FILES
+            | CLONE_SIGHAND
+            | CLONE_THREAD
+            | CLONE_SYSVSEM
+            | CLONE_SETTLS
+            | CLONE_PARENT_SETTID
+            | CLONE_CHILD_CLEARTID) as u64,
+        pidfd: 0,
+        child_tid: tid_ptr,
+        parent_tid: tid_ptr,
+        exit_signal: 0,
+        stack: stack as u64,
+        stack_size: stack_size as u64,
+        tls: tcb as u64,
+        set_tid: 0,
+        set_tid_size: 0,
+        cgroup: 0,
+    };
+    check(unsafe { clone3_thread(&mut args, entry, arg) }).map(|t| t as u32)
+}
+
+/// Espera a que el kernel limpie `tid`: el thread terminó y ya no usa su pila ni su TLS.
+fn wait_tid(tid: &AtomicU32) {
+    loop {
+        let t = tid.load(Ordering::Acquire);
+        if t == 0 {
+            return;
+        }
+        // FUTEX_WAIT compartido, no privado: al limpiar el tid el kernel despierta con un
+        // FUTEX_WAKE sin FUTEX_PRIVATE_FLAG (kernel/fork.c, mm_release), y en memoria anónima
+        // la clave privada y la compartida son distintas: con la privada el join no despierta
+        // nunca (medido: el PoC se colgaba).
+        unsafe {
+            raw::futex(
+                tid.as_ptr(),
+                FUTEX_WAIT as i32,
+                t,
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                0,
+            );
+        }
+    }
+}
+
+// ── La puerta de C ──
+
+/// Los estados de un [`RawThread`]. Quien pierde el `compare_exchange` sabe qué hizo el otro.
+const JOINABLE: u32 = 0;
+/// Lo soltaron: al terminar desmapea su propia región.
+const DETACHED: u32 = 1;
+/// Terminó (o está terminando) sin que lo soltaran: desmapea quien haga join o detach.
+const EXITING: u32 = 2;
+
+/// Un thread con entrada de C. Vive en la región del thread, arriba de su Tcb.
+#[repr(C)]
+pub struct RawThread {
+    /// [`RAW_MAGIC`]: así la libc reconoce el handle.
+    magic: u64,
+    tcb: *mut Tcb,
+    f: extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+    ret: *mut c_void,
+    state: AtomicU32,
+    /// La región entera, para desmapearla. Con pila ajena no la incluye.
+    map: *mut u8,
+    map_len: usize,
+    stack: *mut u8,
+    stack_size: usize,
+    guard_size: usize,
+}
+
+/// "MIDTHRD!" en ASCII, la primera palabra de un [`RawThread`].
+pub const RAW_MAGIC: u64 = u64::from_be_bytes(*b"MIDTHRD!");
+
+/// Con qué crear un [`RawThread`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawAttr {
+    /// La pila de quien llama (su dirección más baja), o nulo para que la ponga `spawn_raw`.
+    pub stack: *mut c_void,
+    pub stack_size: usize,
+    /// Bytes de guarda debajo de la pila, además de `stack_size`. Con pila ajena no se usa.
+    pub guard_size: usize,
+    /// Distinto de 0: nace soltado.
+    pub detached: i32,
+}
+
+/// Dónde está la pila de un thread de C.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawInfo {
+    pub attr: RawAttr,
+    /// 0 si ya terminó.
+    pub tid: u32,
+}
+
+/// Lo que cabe en el espacio de usuario de x86_64 (47 bits): un tamaño mayor es un error, y deja sin desborde las
+/// cuentas de abajo.
+const MAX_STACK: usize = 1 << 47;
+
+/// Lanza un thread que corre `f(arg)`. El handle se escribe en `out` antes de que el thread arranque.
+///
+/// # Safety
+/// `out` se puede escribir. Si `attr.stack` no es nulo, esa pila es sólo del thread hasta que termine.
+pub unsafe fn spawn_raw(
+    out: *mut *mut RawThread,
+    attr: &RawAttr,
+    f: extern "C" fn(*mut c_void) -> *mut c_void,
+    arg: *mut c_void,
+) -> Result<()> {
+    if !fs_ready() || attr.stack_size == 0 || attr.stack_size > MAX_STACK || attr.guard_size > MAX_STACK {
+        return Err(errno(EINVAL));
+    }
+    check_guest_once();
+    let own = attr.stack.is_null();
+    let guard = if own { attr.guard_size.next_multiple_of(PAGE) } else { 0 };
+    let stack_size = if own {
+        attr.stack_size.next_multiple_of(PAGE)
+    } else {
+        attr.stack_size
+    };
+    let tls_start = if own { guard + stack_size } else { 0 };
+    let tp_off = (tls_start + tls_span()).next_multiple_of(tp_align());
+    let raw_off = (tp_off + core::mem::size_of::<Tcb>()).next_multiple_of(core::mem::align_of::<RawThread>());
+
+    let map = Mapping::anon(
+        raw_off + core::mem::size_of::<RawThread>(),
+        if own { MAP_STACK } else { 0 },
+    )?;
+    if guard != 0 {
+        map.protect(0, guard, PROT_NONE)?;
+    }
+    let base = map.as_ptr();
+    let stack = if own {
+        unsafe { base.add(guard) }
+    } else {
+        attr.stack as *mut u8
+    };
+    // El tope, alineado a 16 como pide `clone3_thread`. Una pila propia ya termina en una página.
+    let usable = ((stack as usize + stack_size) & !15).saturating_sub(stack as usize);
+    if usable == 0 {
+        return Err(errno(EINVAL));
+    }
+    unsafe {
+        let tcb = setup_tls(base.add(tp_off), current_canary());
+        let r = base.add(raw_off) as *mut RawThread;
+        r.write(RawThread {
+            magic: RAW_MAGIC,
+            tcb,
+            f,
+            arg,
+            ret: core::ptr::null_mut(),
+            state: AtomicU32::new(if attr.detached != 0 { DETACHED } else { JOINABLE }),
+            map: base,
+            map_len: map.len(),
+            stack,
+            stack_size,
+            guard_size: guard,
+        });
+        (*tcb).raw = r;
+        *out = r;
+        start(tcb, stack, usable, raw_entry, r as *mut u8)?;
+    }
+    // Desde acá la región es del thread: si nació soltado, puede que ya no exista.
+    map.leak();
+    Ok(())
+}
+
+extern "C" fn raw_entry(r: *mut u8) -> ! {
+    let r = r as *mut RawThread;
+    unsafe {
+        let ret = ((*r).f)((*r).arg);
+        exit_raw(ret)
+    }
+}
+
+/// El [`RawThread`] actual, o nulo si a este thread no lo creó [`spawn_raw`].
+pub fn current_raw_thread() -> *mut RawThread {
+    let t = current();
+    unsafe {
+        if (*t).magic == TCB_MAGIC {
+            (*t).raw
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// Termina el thread actual con `ret`, desde cualquier profundidad de su pila.
+///
+/// # Safety
+/// El thread lo creó [`spawn_raw`] (si no, aborta), y lo que quede en su pila no necesita correr nada al irse.
+pub unsafe fn exit_raw(ret: *mut c_void) -> ! {
+    let r = current_raw_thread();
+    if r.is_null() {
+        die(b"midlanx-core: exit_raw en un thread que no creo spawn_raw\n");
+    }
+    unsafe { (*r).ret = ret };
+    finish_current()
+}
+
+/// Espera a que `r` termine, libera su región y devuelve lo que devolvió. `EDEADLK` si es el thread actual y `EINVAL`
+/// si está soltado.
+///
+/// # Safety
+/// `r` lo dio [`spawn_raw`], nadie más le hizo join y no se usa después de un `Ok`.
+pub unsafe fn join_raw(r: *mut RawThread) -> Result<*mut c_void> {
+    if r == current_raw_thread() {
+        return Err(errno(EDEADLK));
+    }
+    unsafe {
+        if (*r).state.load(Ordering::Acquire) == DETACHED {
+            return Err(errno(EINVAL));
+        }
+        wait_tid(&(*(*r).tcb).tid);
+        let ret = (*r).ret;
+        check(raw::munmap((*r).map as u64, (*r).map_len as u64))?;
+        Ok(ret)
+    }
+}
+
+/// Suelta `r`: su región se libera sola cuando termine. `EINVAL` si ya estaba soltado.
+///
+/// # Safety
+/// `r` lo dio [`spawn_raw`], nadie le hizo join y no se usa después.
+pub unsafe fn detach_raw(r: *mut RawThread) -> Result<()> {
+    unsafe {
+        match (*r)
+            .state
+            .compare_exchange(JOINABLE, DETACHED, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => Ok(()),
+            // Ya terminó, o le falta sólo la última syscall: la región queda para quien llama.
+            Err(EXITING) => join_raw(r).map(|_| ()),
+            Err(_) => Err(errno(EINVAL)),
+        }
+    }
+}
+
+/// La pila, la guarda, si está soltado y el tid de `r`.
+///
+/// # Safety
+/// `r` lo dio [`spawn_raw`] y sigue vivo.
+pub unsafe fn info_raw(r: *const RawThread) -> RawInfo {
+    unsafe {
+        RawInfo {
+            attr: RawAttr {
+                stack: (*r).stack as *mut c_void,
+                stack_size: (*r).stack_size,
+                guard_size: (*r).guard_size,
+                detached: ((*r).state.load(Ordering::Acquire) == DETACHED) as i32,
+            },
+            tid: (*(*r).tcb).tid.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// En el hijo de un `fork`: el thread es otro para el kernel, y su Tcb tiene el tid del padre.
+pub fn fork_child() {
+    let t = current();
+    unsafe {
+        if (*t).magic == TCB_MAGIC {
+            (*t).tid.store(raw::gettid() as u32, Ordering::Relaxed);
+        }
+    }
+}
+
 pub struct Builder {
     stack_size: usize,
 }
@@ -465,38 +805,14 @@ impl Builder {
             })
         };
 
-        let tid_ptr = unsafe { (*tcb).tid.as_ptr() } as u64;
-        let mut args = clone_args {
-            flags: (CLONE_VM
-                | CLONE_FS
-                | CLONE_FILES
-                | CLONE_SIGHAND
-                | CLONE_THREAD
-                | CLONE_SYSVSEM
-                | CLONE_SETTLS
-                | CLONE_PARENT_SETTID
-                | CLONE_CHILD_CLEARTID) as u64,
-            pidfd: 0,
-            child_tid: tid_ptr,
-            parent_tid: tid_ptr,
-            exit_signal: 0,
-            stack: unsafe { base.add(PAGE) } as u64,
-            stack_size: (tls_start - PAGE) as u64,
-            tls: tcb as u64,
-            set_tid: 0,
-            set_tid_size: 0,
-            cgroup: 0,
-        };
-        let r = unsafe { clone3_thread(&mut args, entry::<F, T>, packet as *mut u8) };
-        if r < 0 {
+        let tid = unsafe { start(tcb, base.add(PAGE), stack, entry::<F, T>, packet as *mut u8) }.inspect_err(|_| {
             // El hijo no existe: soltar la closure acá.
-            unsafe { core::ptr::drop_in_place(packet) };
-            check(r)?;
-        }
+            unsafe { core::ptr::drop_in_place(packet) }
+        })?;
         Ok(JoinHandle {
             map: Some(map),
             tcb,
-            tid: r as u32,
+            tid,
             result: unsafe { &raw mut (*packet).result },
             _t: PhantomData,
         })
@@ -531,27 +847,7 @@ impl<T> JoinHandle<T> {
     }
 
     fn wait(&self) {
-        let tid = unsafe { &(*self.tcb).tid };
-        loop {
-            let t = tid.load(Ordering::Acquire);
-            if t == 0 {
-                return;
-            }
-            // FUTEX_WAIT compartido, no privado: al limpiar el tid el kernel despierta con un
-            // FUTEX_WAKE sin FUTEX_PRIVATE_FLAG (kernel/fork.c, mm_release), y en memoria anónima
-            // la clave privada y la compartida son distintas: con la privada el join no despierta
-            // nunca (medido: el PoC se colgaba).
-            unsafe {
-                raw::futex(
-                    tid.as_ptr(),
-                    FUTEX_WAIT as i32,
-                    t,
-                    core::ptr::null(),
-                    core::ptr::null_mut(),
-                    0,
-                );
-            }
-        }
+        wait_tid(unsafe { &(*self.tcb).tid });
     }
 
     pub fn join(mut self) -> T {

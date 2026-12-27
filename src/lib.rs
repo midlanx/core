@@ -10,6 +10,8 @@
 #![feature(thread_local)]
 
 pub mod alloc;
+#[cfg(feature = "c-abi")]
+pub mod c_abi;
 pub mod dir;
 pub mod dma_buf;
 pub mod drm;
@@ -38,6 +40,23 @@ pub type Result<T> = core::result::Result<T, Errno>;
 #[inline]
 pub(crate) fn check(r: isize) -> Result<usize> {
     midland_uapi::fd::check(r)
+}
+
+/// Termina el proceso con SIGABRT, sin pasar por la libc. `tgkill` al propio hilo, y no `kill` al proceso: la señal
+/// llega antes de que la syscall vuelva y el volcado apunta al hilo que falló. Si alguien la bloqueó o la atiende
+/// y vuelve, el proceso sale igual, con 134 (128 + SIGABRT).
+pub(crate) fn abort() -> ! {
+    use midland_uapi::{arch, consts::SIGABRT, raw};
+    const NR_TGKILL: usize = 234; // `raw::tgkill` llega con midland-uapi 0.1.0-rc.2
+    unsafe {
+        arch::syscall3(
+            NR_TGKILL,
+            raw::getpid() as usize,
+            raw::gettid() as usize,
+            SIGABRT as usize,
+        );
+        raw::exit_group(134)
+    }
 }
 
 /// Un errno de `midland_uapi::consts` (u32) como [`Errno`].

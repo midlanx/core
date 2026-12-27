@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "c_abi"
+version = "0.0.0"
+dependencies = [
+ "midland-uapi",
+ "midlanx-core",
+]
+
+[[package]]
 name = "malloc_midland"
 version = "0.0.0"
 dependencies = [
