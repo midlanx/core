@@ -1,0 +1,147 @@
+name: ci
+
+# Cada paso es una receta del justfile: lo que falla acá se repite en local con el mismo `just <receta>`, y todo
+# junto con `just ci`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  formato:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/rust:1.98.1-slim-trixie
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/just
+      - run: rustup component add rustfmt
+      - run: just fmt-check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/rust:1.98.1-slim-trixie
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: ./.github/actions/just
+      - run: rustup component add rust-src clippy
+      - run: just clippy
+
+  # Ninguna libc entre las dependencias y ningún target del host. Las recetas usan git ls-files: git va antes del
+  # checkout, que sin git baja el repo sin .git.
+  reglas:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/rust:1.98.1-slim-trixie
+    timeout-minutes: 15
+    steps:
+      - run: apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/just
+      - run: git config --global --add safe.directory "$PWD"
+      - run: just check
+
+  # El crate y las 8 pruebas de tests/ como staticlib: enlazarlas y correrlas es de pruebas-libc.
+  compilar:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/rust:1.98.1-slim-trixie
+    timeout-minutes: 20
+    outputs:
+      sdk: ${{ steps.sdk.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: ./.github/actions/just
+      - run: rustup component add rust-src
+      - run: just build
+      - id: sdk
+        run: |
+          v=$(just --evaluate sdk_version)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          [[ -n "$v" ]] || echo "::notice title=SKIP pruebas-libc::el SDK de midlanx/libc no tiene release: las pruebas de tests/ sólo se compilan, y las de tests/c ni eso (piden sus headers)"
+
+  # Contra el kernel del runner. Sin el seccomp de Docker, que le tapa clone3 a un contenedor sin privilegios: los
+  # hilos de Midland no tienen otro camino.
+  malloc:
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/rust:1.98.1-slim-trixie
+      options: --security-opt seccomp=unconfined
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: ./.github/actions/llvm
+      - uses: ./.github/actions/just
+      - run: rustup component add rust-src
+      - run: just build-alloc
+      - run: just malloc-midland-test
+      # SKIP en los runners de 4 CPU: fija hilos a las CPU 0 a 7.
+      - run: just ci-prueba alloc-dueno-test
+
+  # Miri y loom sobre la cola y las corridas del malloc, en el host.
+  malloc-logica:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/rust:1.98.1-slim-trixie
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: ./.github/actions/just
+      - run: rustup toolchain install "$(just --evaluate malloc_nightly)" --profile minimal --component miri,rust-src
+      - run: just malloc-logica
+
+  # Las pruebas enlazadas con la libc de Midland, en Rust y en C23. Aparece como Skipped hasta que el justfile fije
+  # sdk_version y sdk_sha256 y la receta sdk-bajar tenga su descarga; ahí se prende solo.
+  pruebas-libc:
+    needs: compilar
+    if: needs.compilar.outputs.sdk != ''
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/rust:1.98.1-slim-trixie
+      options: --security-opt seccomp=unconfined
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/llvm
+        with:
+          extra: clang-23 zstd
+      - uses: ./.github/actions/just
+      - run: rustup component add rust-src
+      - run: just sdk-bajar
+      - run: just ci-pruebas-libc
