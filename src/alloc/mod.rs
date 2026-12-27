@@ -37,6 +37,7 @@ use classes::{MAX_SMALL, NCLASSES, SIZES};
 use core::alloc::{GlobalAlloc, Layout};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use midland_uapi::consts::*;
+use midland_uapi::disponible::Mseal;
 use midland_uapi::raw;
 use rseq::{CAP, NSLOT, SLOT};
 
@@ -182,8 +183,12 @@ fn region(len: usize, align: usize) -> usize {
     }
     start
 }
-fn seal(start: usize, len: usize) {
-    let r = unsafe { raw::mseal(start as u64, len as u64, 0) };
+/// Sin `mseal` (kernel < 6.10) el malloc anda igual, con las regiones sin sellar: queda el `-ENOSYS` en [`R_SEAL`].
+fn seal(mseal: Option<Mseal>, start: usize, len: usize) {
+    let r = match mseal {
+        Some(m) => unsafe { m.mseal(start as u64, len as u64, 0) },
+        None => -(ENOSYS as isize),
+    };
     R_SEAL.store(r as u64, Relaxed);
 }
 
@@ -220,6 +225,7 @@ fn init_slow() {
                 }
             }
         }
+        let mseal = Mseal::sondear();
         for (s, l) in [
             (c, cab_b),
             (m, meta_b),
@@ -228,7 +234,7 @@ fn init_slow() {
             (st, STACK_BYTES),
             (a, ARENA),
         ] {
-            seal(s - PAGE, l + 2 * PAGE);
+            seal(mseal, s - PAGE, l + 2 * PAGE);
         }
         CAB.store(c, Relaxed);
         METAS.store(m, Relaxed);

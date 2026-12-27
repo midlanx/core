@@ -37,6 +37,7 @@ use core::fmt::Write;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use midland_uapi::consts::*;
+use midland_uapi::disponible::{Clone3, PkeyAlloc, PkeyMprotect};
 use midland_uapi::raw;
 use midland_uapi::types::*;
 use midlanx_core::thread;
@@ -164,6 +165,17 @@ impl Llave {
             abierta: base & !bits,
             cerrada: (base & !bits) | (PKEY_DISABLE_ACCESS << (2 * k as u32)),
         }
+    }
+}
+
+/// Pone `[p, p + len)` bajo la llave `k`, legible y escribible.
+fn poner_llave(p: *mut u8, len: usize, k: i32) {
+    let Some(m) = PkeyMprotect::sondear() else {
+        die(format_args!("el kernel no tiene pkey_mprotect"));
+    };
+    let r = unsafe { m.pkey_mprotect(p as u64, len as u64, (PROT_READ | PROT_WRITE) as u64, k) };
+    if r != 0 {
+        die(format_args!("pkey_mprotect: {r}"));
     }
 }
 
@@ -296,10 +308,7 @@ impl Dueno {
         let len = (bytes_en_uso + bytes_libres + 4095) & !4095;
         let m = mapear(len);
         if let Some(k) = llave {
-            let r = unsafe { raw::pkey_mprotect(m as u64, len as u64, (PROT_READ | PROT_WRITE) as u64, k) };
-            if r != 0 {
-                die(format_args!("pkey_mprotect: {r}"));
-            }
+            poner_llave(m, len, k);
         }
         let mut d = Dueno {
             id,
@@ -890,13 +899,11 @@ fn llave_controles(k: i32) {
     say!("== la protection key {k} sobre el estado del allocator");
     let ll = Llave::de(k);
     let p = mapear(4096);
-    let r = unsafe { raw::pkey_mprotect(p as u64, 4096, (PROT_READ | PROT_WRITE) as u64, k) };
-    if r != 0 {
-        die(format_args!("pkey_mprotect: {r}"));
-    }
+    poner_llave(p, 4096, k);
     let libre = mapear(4096);
 
     // modo 0: escribe sin abrir; 1: abre y escribe; 2: escribe en la página sin llave.
+    let clone3 = Clone3::sondear().unwrap_or_else(|| die(format_args!("el kernel no tiene clone3")));
     let hijo = |modo: u32| -> i32 {
         let mut ca = clone_args {
             flags: 0,
@@ -911,7 +918,7 @@ fn llave_controles(k: i32) {
             set_tid_size: 0,
             cgroup: 0,
         };
-        let pid = unsafe { raw::clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
+        let pid = unsafe { clone3.clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
         if pid < 0 {
             die(format_args!("clone3: {pid}"));
         }
@@ -968,7 +975,7 @@ fn main() -> i32 {
         "alloc_dueno: el TSC da {} ticks por ns",
         milli(TSC_PER_NS_MILLI.load(Relaxed))
     );
-    let k = unsafe { raw::pkey_alloc(0, 0) };
+    let k = PkeyAlloc::sondear().map_or(-(ENOSYS as isize), |p| unsafe { p.pkey_alloc(0, 0) });
     let llave = if k > 0 {
         Some(k as i32)
     } else {

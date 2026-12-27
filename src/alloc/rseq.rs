@@ -16,7 +16,7 @@
 //! registrar (el hilo ya tiene otra área de rseq), el hilo usa la ranura de respaldo, con lock.
 
 use core::arch::asm;
-use midland_uapi::raw;
+use midland_uapi::disponible::Rseq;
 use midland_uapi::types::rseq;
 
 /// Cuántas ranuras de rseq: `mm_cid` va de 0 a `max_cids - 1`, y `max_cids ≤ CPUs posibles` (core.c).
@@ -82,9 +82,11 @@ pub fn register() -> bool {
             1 => true,
             2 => false,
             _ => {
-                let r = raw::rseq(area(), core::mem::size_of::<rseq>() as u32, 0, RSEQ_SIG);
-                (*a).reg = if r == 0 { 1 } else { 2 };
-                r == 0
+                // Una vez por hilo: la prueba cuesta una syscall más acá, nunca en el camino rápido.
+                let ok = Rseq::sondear()
+                    .is_some_and(|s| s.rseq(area(), core::mem::size_of::<rseq>() as u32, 0, RSEQ_SIG) == 0);
+                (*a).reg = if ok { 1 } else { 2 };
+                ok
             }
         }
     }

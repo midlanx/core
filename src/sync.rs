@@ -127,7 +127,7 @@ impl<T> Drop for MutexGuard<'_, T> {
 /// Espera hasta que alguna de las palabras deje de valer su `expected` (o la despierten), con
 /// `futex_waitv`. Devuelve el índice de la que despertó. `timeout_ns`: plazo relativo en
 /// nanosegundos sobre `CLOCK_MONOTONIC`, o `None` para esperar sin plazo. `EAGAIN` si alguna ya no
-/// valía lo esperado al entrar; `ETIMEDOUT` si venció el plazo.
+/// valía lo esperado al entrar; `ETIMEDOUT` si venció el plazo; `ENOSYS` en un kernel < 5.16.
 pub fn wait_any(words: &[(&AtomicU32, u32)], timeout_ns: Option<u64>) -> Result<usize> {
     const MAX: usize = 128; // FUTEX_WAITV_MAX
     if words.is_empty() || words.len() > MAX {
@@ -161,6 +161,9 @@ pub fn wait_any(words: &[(&AtomicU32, u32)], timeout_ns: Option<u64>) -> Result<
             &mut abs as *mut __kernel_timespec
         }
     };
+    // Directa y sin su prueba (`disponible::FutexWaitv`) a propósito: `wait_any` no tiene dónde guardarla, y sondear
+    // acá sería una syscall más en cada espera. Si el kernel no la tiene (< 5.16), quien llama recibe `ENOSYS`.
+    #[allow(deprecated)]
     loop {
         match check(unsafe { raw::futex_waitv(w.as_mut_ptr(), words.len() as u32, 0, ts, CLOCK_MONOTONIC as i32) }) {
             Err(e) if e == errno(EINTR) => continue,

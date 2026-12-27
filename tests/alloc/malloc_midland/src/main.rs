@@ -14,6 +14,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use midland_uapi::consts::*;
+use midland_uapi::disponible::Clone3;
 use midland_uapi::raw;
 use midland_uapi::types::*;
 use midlanx_core::alloc::MidlandAlloc;
@@ -334,7 +335,11 @@ fn en_hijo(f: fn()) -> i32 {
         set_tid_size: 0,
         cgroup: 0,
     };
-    let pid = unsafe { raw::clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
+    let Some(clone3) = Clone3::sondear() else {
+        say!("FALLA: el kernel no tiene clone3 (o lo tapa un filtro de seccomp)");
+        unsafe { raw::exit_group(1) }
+    };
+    let pid = unsafe { clone3.clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
     if pid < 0 {
         say!("FALLA: clone3: {pid}");
         unsafe { raw::exit_group(1) }

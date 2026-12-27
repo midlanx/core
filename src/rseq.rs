@@ -6,9 +6,10 @@
 //! manda al código de abort antes de que confirme. Así un contador por CPU se incrementa con un
 //! `add` sin `lock`.
 
-use crate::{Result, check};
+use crate::{Result, check, errno};
 use core::arch::asm;
-use midland_uapi::raw;
+use midland_uapi::consts::ENOSYS;
+use midland_uapi::disponible::Rseq;
 
 /// La firma que precede al código de abort (la de los selftests del kernel y glibc en x86).
 pub const RSEQ_SIG: u32 = 0x5305_3053;
@@ -51,9 +52,10 @@ fn area() -> *mut RseqArea {
 }
 
 /// Registra el área de rseq del thread actual. Una vez por thread, después de que `%fs` esté
-/// puesto. El kernel la deja de usar sola cuando el thread termina.
+/// puesto. El kernel la deja de usar sola cuando el thread termina. `ENOSYS` si el kernel no tiene rseq (< 4.18).
 pub fn register() -> Result<()> {
-    check(unsafe { raw::rseq(area() as *mut midland_uapi::types::rseq, ORIG_RSEQ_SIZE, 0, RSEQ_SIG) })?;
+    let rseq = Rseq::sondear().ok_or(errno(ENOSYS))?;
+    check(unsafe { rseq.rseq(area() as *mut midland_uapi::types::rseq, ORIG_RSEQ_SIZE, 0, RSEQ_SIG) })?;
     Ok(())
 }
 
