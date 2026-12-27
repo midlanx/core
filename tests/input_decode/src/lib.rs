@@ -8,11 +8,11 @@ extern crate midlanx_core;
 
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
-use midlanx_core::input::decode::{bit, KEYQ, KEY_LONGS, PENDING_KEYS};
-use midlanx_core::input::{classify, Caps, Decoder, InputState, Key, Kinds};
 use midland_uapi::consts::*;
-use midland_uapi::types::{epoll_event, input_event, input_id};
 use midland_uapi::raw;
+use midland_uapi::types::{epoll_event, input_event, input_id};
+use midlanx_core::input::decode::{KEY_LONGS, KEYQ, PENDING_KEYS, bit};
+use midlanx_core::input::{Caps, Decoder, InputState, Key, Kinds, classify};
 
 struct Out;
 
@@ -116,9 +116,13 @@ fn test_motion() {
     let mut st = InputState::default();
     // Movimiento de mouse: REL_X y REL_Y en el mismo reporte.
     let a = [
-        ev(1000, EV_REL, REL_X, 3), ev(1000, EV_REL, REL_Y, -2), syn(1000),
-        ev(9000, EV_REL, REL_X, -1), syn(9000),
-        ev(17000, EV_REL, REL_WHEEL, 1), syn(17000),
+        ev(1000, EV_REL, REL_X, 3),
+        ev(1000, EV_REL, REL_Y, -2),
+        syn(1000),
+        ev(9000, EV_REL, REL_X, -1),
+        syn(9000),
+        ev(17000, EV_REL, REL_WHEEL, 1),
+        syn(17000),
     ];
     d.decode(&mut st, &a);
     check!(st.dx == 2 && st.dy == -2 && st.wheel == 1);
@@ -142,11 +146,18 @@ fn test_keys() {
     let mut st = InputState::default();
     // Teclado USB: cada tecla viene con su MSC_SCAN (código HID) antes del EV_KEY.
     let a = [
-        ev(100, EV_MSC, MSC_SCAN, 0x70029), ev(100, EV_KEY, KEY_ESC, 1), syn(100),
-        ev(600, EV_KEY, KEY_ESC, 2), syn(600), // autorrepetición
-        ev(700, EV_MSC, MSC_SCAN, 0x70029), ev(700, EV_KEY, KEY_ESC, 0), syn(700),
+        ev(100, EV_MSC, MSC_SCAN, 0x70029),
+        ev(100, EV_KEY, KEY_ESC, 1),
+        syn(100),
+        ev(600, EV_KEY, KEY_ESC, 2),
+        syn(600), // autorrepetición
+        ev(700, EV_MSC, MSC_SCAN, 0x70029),
+        ev(700, EV_KEY, KEY_ESC, 0),
+        syn(700),
         // Botón del mouse.
-        ev(800, EV_MSC, MSC_SCAN, 0x90001), ev(800, EV_KEY, BTN_LEFT, 1), syn(800),
+        ev(800, EV_MSC, MSC_SCAN, 0x90001),
+        ev(800, EV_KEY, BTN_LEFT, 1),
+        syn(800),
     ];
     d.decode(&mut st, &a[..3]);
     check!(st.is_down(KEY_ESC));
@@ -154,14 +165,38 @@ fn test_keys() {
     check!(!st.is_down(KEY_ESC));
     check!(st.is_down(BTN_LEFT));
 
-    check!(st.next_key() == Some(Key { t_us: 100, code: KEY_ESC as u16, value: 1 }));
-    check!(st.next_key() == Some(Key { t_us: 600, code: KEY_ESC as u16, value: 2 }));
-    check!(st.next_key() == Some(Key { t_us: 700, code: KEY_ESC as u16, value: 0 }));
+    check!(
+        st.next_key()
+            == Some(Key {
+                t_us: 100,
+                code: KEY_ESC as u16,
+                value: 1
+            })
+    );
+    check!(
+        st.next_key()
+            == Some(Key {
+                t_us: 600,
+                code: KEY_ESC as u16,
+                value: 2
+            })
+    );
+    check!(
+        st.next_key()
+            == Some(Key {
+                t_us: 700,
+                code: KEY_ESC as u16,
+                value: 0
+            })
+    );
     check!(matches!(st.next_key(), Some(k) if k.code == BTN_LEFT as u16 && k.value == 1));
     check!(st.next_key().is_none());
 
     // Código fuera de rango y valor inválido: se ignoran, no escriben fuera del bitmap.
-    d.decode(&mut st, &[ev(900, EV_KEY, KEY_CNT, 1), ev(900, EV_KEY, KEY_A, 7), syn(900)]);
+    d.decode(
+        &mut st,
+        &[ev(900, EV_KEY, KEY_CNT, 1), ev(900, EV_KEY, KEY_A, 7), syn(900)],
+    );
     check!(st.next_key().is_none());
     check!(!st.is_down(KEY_A));
     check!(!st.is_down(KEY_CNT));
@@ -173,9 +208,13 @@ fn test_dropped() {
     // Se llenó el buffer del kernel: lo de antes de SYN_DROPPED en el reporte, y todo hasta el
     // próximo SYN_REPORT inclusive, se descarta.
     let a = [
-        ev(10, EV_REL, REL_X, 100), ev(10, EV_SYN, SYN_DROPPED, 0),
-        ev(20, EV_REL, REL_X, 50), ev(20, EV_KEY, KEY_A, 1), syn(20),
-        ev(30, EV_REL, REL_X, 7), syn(30),
+        ev(10, EV_REL, REL_X, 100),
+        ev(10, EV_SYN, SYN_DROPPED, 0),
+        ev(20, EV_REL, REL_X, 50),
+        ev(20, EV_KEY, KEY_A, 1),
+        syn(20),
+        ev(30, EV_REL, REL_X, 7),
+        syn(30),
     ];
     d.decode(&mut st, &a);
     check!(st.dx == 7);
@@ -191,7 +230,14 @@ fn test_dropped() {
     set(&mut now, KEY_A);
     st.resync_keys(&caps_key, &now, 40);
     check!(st.is_down(KEY_A));
-    check!(st.next_key() == Some(Key { t_us: 40, code: KEY_A as u16, value: 1 }));
+    check!(
+        st.next_key()
+            == Some(Key {
+                t_us: 40,
+                code: KEY_A as u16,
+                value: 1
+            })
+    );
     check!(bit(&now, KEY_A) && !bit(&now, KEY_ESC));
 }
 

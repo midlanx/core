@@ -4,9 +4,11 @@
 //! El dispositivo vive mientras viva el fd de `/dev/uinput`: cerrarlo lo destruye (lo hace el
 //! kernel, `uinput_release`). Por eso [`VirtualDevice`] no necesita `Drop` propio.
 
-use crate::{check, errno, OwnedFd, Result};
+use crate::{OwnedFd, Result, check, errno};
 use midland_uapi::consts::{AT_FDCWD, EINVAL, O_CLOEXEC, O_NONBLOCK, O_WRONLY, UINPUT_MAX_NAME_SIZE};
-use midland_uapi::ioctl::{UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP, UI_GET_SYSNAME, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT};
+use midland_uapi::ioctl::{
+    UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP, UI_GET_SYSNAME, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT,
+};
 use midland_uapi::types::{input_event, input_id, uinput_setup};
 use midland_uapi::{owned, raw};
 
@@ -36,7 +38,11 @@ impl Builder {
     /// Crea el dispositivo (`UI_DEV_SETUP` + `UI_DEV_CREATE`). Consume el builder: después de
     /// crear, las capacidades ya no se pueden cambiar.
     pub fn create(self, name: &[u8], id: input_id) -> Result<VirtualDevice> {
-        let mut s = uinput_setup { id, name: [0; UINPUT_MAX_NAME_SIZE as usize], ff_effects_max: 0 };
+        let mut s = uinput_setup {
+            id,
+            name: [0; UINPUT_MAX_NAME_SIZE as usize],
+            ff_effects_max: 0,
+        };
         if name.len() >= s.name.len() {
             return Err(errno(EINVAL));
         }
@@ -55,10 +61,20 @@ pub struct VirtualDevice {
 impl VirtualDevice {
     /// Inyecta un evento. El timestamp lo pone el kernel.
     pub fn emit(&self, ty: u32, code: u32, value: i32) -> Result<()> {
-        let e = input_event { __sec: 0, __usec: 0, r#type: ty as u16, code: code as u16, value };
+        let e = input_event {
+            __sec: 0,
+            __usec: 0,
+            r#type: ty as u16,
+            code: code as u16,
+            value,
+        };
         let n = core::mem::size_of::<input_event>();
         let r = check(unsafe { raw::write(self.fd.as_raw() as u32, (&e as *const input_event).cast(), n as u64) })?;
-        if r != n { Err(errno(midland_uapi::consts::EIO)) } else { Ok(()) }
+        if r != n {
+            Err(errno(midland_uapi::consts::EIO))
+        } else {
+            Ok(())
+        }
     }
 
     /// El nombre en sysfs (`inputN`): el nodo es `/sys/devices/virtual/input/inputN/eventM`.

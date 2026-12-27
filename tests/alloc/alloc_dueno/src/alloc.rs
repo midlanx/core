@@ -23,13 +23,21 @@ unsafe impl Send for Heap {}
 
 impl MidlandAlloc {
     pub const fn new() -> MidlandAlloc {
-        MidlandAlloc(Mutex::new(Heap { free: [null_mut(); CLASSES], bump: null_mut(), end: null_mut() }))
+        MidlandAlloc(Mutex::new(Heap {
+            free: [null_mut(); CLASSES],
+            bump: null_mut(),
+            end: null_mut(),
+        }))
     }
 }
 
 fn class(l: &Layout) -> Option<usize> {
     let n = l.size().max(l.align()).max(16).next_power_of_two();
-    if n > 4096 { None } else { Some(n.trailing_zeros() as usize - 4) }
+    if n > 4096 {
+        None
+    } else {
+        Some(n.trailing_zeros() as usize - 4)
+    }
 }
 
 unsafe impl GlobalAlloc for MidlandAlloc {
@@ -51,7 +59,9 @@ unsafe impl GlobalAlloc for MidlandAlloc {
         // Bloques de tamaño potencia de 2 alineados a su tamaño: redondear el puntero de la arena.
         let mut b = (h.bump as usize).next_multiple_of(size) as *mut u8;
         if h.bump.is_null() || b as usize + size > h.end as usize {
-            let Ok(m) = Mapping::anon(ARENA, 0) else { return null_mut() };
+            let Ok(m) = Mapping::anon(ARENA, 0) else {
+                return null_mut();
+            };
             let base = m.leak();
             h.bump = base;
             h.end = unsafe { base.add(ARENA) };

@@ -8,8 +8,8 @@
 //! las teclas con `EVIOCGKEY` (Documentation/input/event-codes.rst).
 
 use midland_uapi::consts::{
-    BTN_LEFT, EV_CNT, EV_KEY, EV_REL, EV_SYN, KEY_CNT, KEY_ESC, KEY_S, REL_CNT, REL_WHEEL, REL_X,
-    REL_Y, SYN_DROPPED, SYN_REPORT,
+    BTN_LEFT, EV_CNT, EV_KEY, EV_REL, EV_SYN, KEY_CNT, KEY_ESC, KEY_S, REL_CNT, REL_WHEEL, REL_X, REL_Y, SYN_DROPPED,
+    SYN_REPORT,
 };
 use midland_uapi::types::input_event;
 
@@ -119,10 +119,17 @@ pub struct InputState {
 impl Default for InputState {
     fn default() -> Self {
         InputState {
-            dx: 0, dy: 0, wheel: 0,
+            dx: 0,
+            dy: 0,
+            wheel: 0,
             down: [0; KEY_LONGS],
             queue: [Key::default(); KEYQ],
-            q_head: 0, q_len: 0, q_lost: 0, reports: 0, dropped: 0, last_report_us: 0,
+            q_head: 0,
+            q_len: 0,
+            q_lost: 0,
+            reports: 0,
+            dropped: 0,
+            last_report_us: 0,
         }
     }
 }
@@ -170,7 +177,11 @@ impl InputState {
             let (was, is) = (bit(&self.down, k), bit(now, k));
             if was != is {
                 set_bit(&mut self.down, k, is);
-                self.push_key(Key { t_us, code: k as u16, value: is as i8 });
+                self.push_key(Key {
+                    t_us,
+                    code: k as u16,
+                    value: is as i8,
+                });
             }
         }
     }
@@ -195,9 +206,14 @@ pub struct Decoder {
 impl Default for Decoder {
     fn default() -> Self {
         Decoder {
-            dx: 0, dy: 0, wheel: 0,
+            dx: 0,
+            dy: 0,
+            wheel: 0,
             keys: [Key::default(); PENDING_KEYS],
-            nkeys: 0, overflow: 0, dropping: false, needs_resync: false,
+            nkeys: 0,
+            overflow: 0,
+            dropping: false,
+            needs_resync: false,
         }
     }
 }
@@ -255,8 +271,11 @@ impl Decoder {
                     if self.nkeys == PENDING_KEYS {
                         self.overflow += 1;
                     } else {
-                        self.keys[self.nkeys] =
-                            Key { t_us: event_us(e), code: code as u16, value: e.value as i8 };
+                        self.keys[self.nkeys] = Key {
+                            t_us: event_us(e),
+                            code: code as u16,
+                            value: e.value as i8,
+                        };
                         self.nkeys += 1;
                     }
                 }

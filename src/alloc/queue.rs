@@ -5,10 +5,10 @@
 //! Lógica pura, sin `asm!` ni syscalls: la prueban loom (todas las intercalaciones, `--cfg loom`) y Miri
 //! (`tools/malloc-logica`). Con `--cfg loom` los atomics son los de loom.
 
-#[cfg(loom)]
-use loom::sync::atomic::{AtomicUsize, Ordering::*};
 #[cfg(not(loom))]
 use core::sync::atomic::{AtomicUsize, Ordering::*};
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicUsize, Ordering::*};
 
 /// `N` casillas (potencia de dos). Cada casilla tiene su número de secuencia: `pos` si está libre para el
 /// productor que reservó `pos`; `pos + 1` si tiene un valor para el consumidor.

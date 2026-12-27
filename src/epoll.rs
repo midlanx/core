@@ -1,6 +1,6 @@
 //! `Epoll`: dueño de un fd de epoll.
 
-use crate::{check, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check};
 use midland_uapi::consts::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL};
 use midland_uapi::types::epoll_event;
 use midland_uapi::{owned, raw};
@@ -13,7 +13,9 @@ pub struct Epoll {
 
 impl Epoll {
     pub fn new() -> Result<Epoll> {
-        Ok(Epoll { fd: owned::epoll_create1(EPOLL_CLOEXEC as i32)? })
+        Ok(Epoll {
+            fd: owned::epoll_create1(EPOLL_CLOEXEC as i32)?,
+        })
     }
 
     /// Vigila `fd` con `events` (`EPOLLIN`…). `token` vuelve en cada evento. El fd vigilado se
@@ -45,7 +47,10 @@ impl Epoll {
     /// arriba se pasa hasta 1 ms. `None`: sin plazo.
     pub fn wait_ns(&self, out: &mut [epoll_event], timeout_ns: Option<u64>) -> Result<usize> {
         let n = out.len().min(i32::MAX as usize) as i32;
-        let ts = timeout_ns.map(|t| midland_uapi::types::__kernel_timespec { tv_sec: (t / 1_000_000_000) as i64, tv_nsec: (t % 1_000_000_000) as i64 });
+        let ts = timeout_ns.map(|t| midland_uapi::types::__kernel_timespec {
+            tv_sec: (t / 1_000_000_000) as i64,
+            tv_nsec: (t % 1_000_000_000) as i64,
+        });
         let p = ts.as_ref().map_or(core::ptr::null(), |t| t as *const _);
         match check(unsafe { raw::epoll_pwait2(self.fd.as_raw(), out.as_mut_ptr(), n, p, core::ptr::null(), 0) }) {
             Err(e) if e == crate::errno(midland_uapi::consts::EINTR) => Ok(0),

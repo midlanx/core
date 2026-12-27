@@ -6,7 +6,7 @@
 //! manda al código de abort antes de que confirme. Así un contador por CPU se incrementa con un
 //! `add` sin `lock`.
 
-use crate::{check, Result};
+use crate::{Result, check};
 use core::arch::asm;
 use midland_uapi::raw;
 
@@ -34,7 +34,15 @@ const _: () = assert!(core::mem::offset_of!(midland_uapi::types::rseq, rseq_cs) 
 impl RseqArea {
     pub(crate) const fn new() -> RseqArea {
         // cpu_id = RSEQ_CPU_ID_UNINITIALIZED (-1) hasta que el kernel lo llene.
-        RseqArea { cpu_id_start: 0, cpu_id: u32::MAX, rseq_cs: 0, flags: 0, node_id: 0, mm_cid: 0, _pad: 0 }
+        RseqArea {
+            cpu_id_start: 0,
+            cpu_id: u32::MAX,
+            rseq_cs: 0,
+            flags: 0,
+            node_id: 0,
+            mm_cid: 0,
+            _pad: 0,
+        }
     }
 }
 

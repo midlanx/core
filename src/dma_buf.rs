@@ -5,7 +5,7 @@
 //! framebuffer hecho con él), el buffer existe. Soltar el `DmaBuf` cierra este fd y nada más.
 
 use crate::sync_file::SyncFile;
-use crate::{check, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check};
 use midland_uapi::consts::{DMA_BUF_SYNC_READ, DMA_BUF_SYNC_WRITE};
 use midland_uapi::ioctl::{DMA_BUF_IOCTL_EXPORT_SYNC_FILE, DMA_BUF_IOCTL_IMPORT_SYNC_FILE};
 use midland_uapi::raw;
@@ -49,9 +49,16 @@ impl DmaBuf {
     /// sincronización de MidlandUI es explícita (`SYNC_FD`). Esto sirve para hablar con quien sólo
     /// sabe de implícita.
     pub fn export_sync_file(&self, access: Access) -> Result<SyncFile> {
-        let mut a = dma_buf_export_sync_file { flags: access.flags(), fd: -1 };
+        let mut a = dma_buf_export_sync_file {
+            flags: access.flags(),
+            fd: -1,
+        };
         check(unsafe {
-            raw::ioctl(self.fd.as_raw() as u32, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &mut a as *mut _ as u64)
+            raw::ioctl(
+                self.fd.as_raw() as u32,
+                DMA_BUF_IOCTL_EXPORT_SYNC_FILE,
+                &mut a as *mut _ as u64,
+            )
         })?;
         // SAFETY: el kernel creó `fd` para nosotros (dma_buf_export_sync_file, fd_install).
         Ok(SyncFile::from_fd(unsafe { OwnedFd::from_raw(a.fd) }))
@@ -60,9 +67,16 @@ impl DmaBuf {
     /// Agrega las fences de `sync` a las implícitas del buffer (`DMA_BUF_IOCTL_IMPORT_SYNC_FILE`).
     /// El `sync_file` se presta: el kernel toma una referencia a sus fences, no el fd.
     pub fn import_sync_file(&self, sync: &SyncFile, access: Access) -> Result<()> {
-        let a = dma_buf_import_sync_file { flags: access.flags(), fd: sync.as_fd().as_raw() };
+        let a = dma_buf_import_sync_file {
+            flags: access.flags(),
+            fd: sync.as_fd().as_raw(),
+        };
         check(unsafe {
-            raw::ioctl(self.fd.as_raw() as u32, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &a as *const _ as u64)
+            raw::ioctl(
+                self.fd.as_raw() as u32,
+                DMA_BUF_IOCTL_IMPORT_SYNC_FILE,
+                &a as *const _ as u64,
+            )
         })?;
         Ok(())
     }

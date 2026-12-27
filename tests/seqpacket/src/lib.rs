@@ -5,11 +5,11 @@
 extern crate midlanx_core;
 
 use core::fmt::Write;
-use midlanx_core::event_fd::EventFd;
-use midlanx_core::seqpacket::SeqPacket;
-use midlanx_core::errno;
 use midland_uapi::consts::{EAGAIN, EBADF, EMSGSIZE};
 use midland_uapi::raw;
+use midlanx_core::errno;
+use midlanx_core::event_fd::EventFd;
+use midlanx_core::seqpacket::SeqPacket;
 
 struct Out;
 
@@ -62,7 +62,10 @@ fn run() -> i32 {
         let _ = writeln!(Out, "FALLA: no llegó el fd");
         return 1;
     };
-    require!(fd.as_raw() != ev.as_fd().as_raw(), "el fd recibido es el mismo número (no se duplicó)");
+    require!(
+        fd.as_raw() != ev.as_fd().as_raw(),
+        "el fd recibido es el mismo número (no se duplicó)"
+    );
     let ev2 = EventFd::from_fd(fd);
     tri!(ev2.signal(42), "signal por el recibido");
     let v = tri!(ev.take(), "take por el original");
@@ -70,7 +73,11 @@ fn run() -> i32 {
     // Un mensaje sin fd no trae fd.
     tri!(a.send(b"solo", None), "send sin fd");
     let (n, fd) = tri!(b.recv(&mut buf), "recv sin fd");
-    require!(&buf[..n] == b"solo" && fd.is_none(), "sin fd: n={n}, fd={}", fd.is_some());
+    require!(
+        &buf[..n] == b"solo" && fd.is_none(),
+        "sin fd: n={n}, fd={}",
+        fd.is_some()
+    );
     let _ = writeln!(Out, "1. eventfd por SCM_RIGHTS: OK");
 
     // 2. Límites de datagrama: dos send, dos recv, cada uno con lo suyo.
@@ -95,7 +102,11 @@ fn run() -> i32 {
     tri!(a.send(b"0123456789", None), "send largo");
     let mut small = [0u8; 4];
     let r = b.recv(&mut small);
-    require!(r.as_ref().err() == Some(&errno(EMSGSIZE)), "esperaba EMSGSIZE, vino {:?}", r.map(|x| x.0).map_err(|e| e.0));
+    require!(
+        r.as_ref().err() == Some(&errno(EMSGSIZE)),
+        "esperaba EMSGSIZE, vino {:?}",
+        r.map(|x| x.0).map_err(|e| e.0)
+    );
     let _ = writeln!(Out, "4. truncado: EMSGSIZE: OK");
 
     // 5. Sin bloquear: con el par sin leer, send_sin_esperar llena la cola y da EAGAIN (no se traba),
@@ -115,7 +126,10 @@ fn run() -> i32 {
     let (m, _) = tri!(d.recv(&mut buf), "recv uno");
     require!(m == 16, "recv {m}");
     tri!(c.send_sin_esperar(&[0u8; 16], None), "send después de leer uno");
-    let _ = writeln!(Out, "5. sin bloquear: {n} datagramas de 16 B y después EAGAIN; al leer uno, entra otro: OK");
+    let _ = writeln!(
+        Out,
+        "5. sin bloquear: {n} datagramas de 16 B y después EAGAIN; al leer uno, entra otro: OK"
+    );
 
     let _ = writeln!(Out, "seqpacket: OK");
     0

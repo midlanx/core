@@ -31,7 +31,7 @@
 //! - **Sin heap:** la closure y el resultado van en el `Packet`, dentro de la misma región.
 
 use crate::mem::{Mapping, PAGE};
-use crate::{check, errno, Result};
+use crate::{Result, check, errno};
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -230,7 +230,8 @@ fn new_canary(aslr: u64) -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags)) };
     let t = ((hi as u64) << 32) | lo as u64;
-    let x = (t ^ aslr.rotate_left(17) ^ (new_canary as fn(u64) -> u64 as usize as u64).rotate_left(41)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let x = (t ^ aslr.rotate_left(17) ^ (new_canary as fn(u64) -> u64 as usize as u64).rotate_left(41))
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15);
     (x ^ (x >> 29)) & !0xff
 }
 
@@ -322,7 +323,11 @@ fn guest_thread_exit() -> Option<extern "C" fn()> {
             options(nostack, readonly, preserves_flags)
         )
     };
-    if p == 0 { None } else { Some(unsafe { core::mem::transmute::<usize, extern "C" fn()>(p) }) }
+    if p == 0 {
+        None
+    } else {
+        Some(unsafe { core::mem::transmute::<usize, extern "C" fn()>(p) })
+    }
 }
 
 /// La entrada del thread hijo: corre en la pila nueva, con `%fs` ya puesto por el kernel. Al
@@ -382,7 +387,6 @@ fn die(msg: &[u8]) -> ! {
         asm!("ud2", options(nomem, nostack, noreturn))
     }
 }
-
 
 /// `clone3` para un thread: en el hijo (rax == 0) llama a `entry(arg)` sobre la pila nueva y no
 /// vuelve. En el padre devuelve el tid o el `-errno`.
@@ -448,12 +452,24 @@ impl Builder {
         let base = map.as_ptr();
         let tcb = unsafe { setup_tls(base.add(tp_off), current_canary()) };
         let packet = unsafe { base.add(packet_off) as *mut Packet<F, T> };
-        unsafe { packet.write(Packet { f: Some(f), result: None }) };
+        unsafe {
+            packet.write(Packet {
+                f: Some(f),
+                result: None,
+            })
+        };
 
         let tid_ptr = unsafe { (*tcb).tid.as_ptr() } as u64;
         let mut args = clone_args {
-            flags: (CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS
-                | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID) as u64,
+            flags: (CLONE_VM
+                | CLONE_FS
+                | CLONE_FILES
+                | CLONE_SIGHAND
+                | CLONE_THREAD
+                | CLONE_SYSVSEM
+                | CLONE_SETTLS
+                | CLONE_PARENT_SETTID
+                | CLONE_CHILD_CLEARTID) as u64,
             pidfd: 0,
             child_tid: tid_ptr,
             parent_tid: tid_ptr,
@@ -471,7 +487,13 @@ impl Builder {
             unsafe { core::ptr::drop_in_place(packet) };
             check(r)?;
         }
-        Ok(JoinHandle { map: Some(map), tcb, tid: r as u32, result: unsafe { &raw mut (*packet).result }, _t: PhantomData })
+        Ok(JoinHandle {
+            map: Some(map),
+            tcb,
+            tid: r as u32,
+            result: unsafe { &raw mut (*packet).result },
+            _t: PhantomData,
+        })
     }
 }
 
@@ -514,7 +536,14 @@ impl<T> JoinHandle<T> {
             // la clave privada y la compartida son distintas: con la privada el join no despierta
             // nunca (medido: el PoC se colgaba).
             unsafe {
-                raw::futex(tid.as_ptr(), FUTEX_WAIT as i32, t, core::ptr::null(), core::ptr::null_mut(), 0);
+                raw::futex(
+                    tid.as_ptr(),
+                    FUTEX_WAIT as i32,
+                    t,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    0,
+                );
             }
         }
     }

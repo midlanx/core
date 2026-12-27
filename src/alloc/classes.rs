@@ -46,7 +46,11 @@ const _: () = {
     // Las tablas dan lo mismo que recorrer, para todo n de 1 a 4096.
     let mut n = 1;
     while n <= MAX_SMALL {
-        let t = if n <= 1024 { PEQ[(n + 15) / 16] } else { GRA[(n + 127) / 128] };
+        let t = if n <= 1024 {
+            PEQ[(n + 15) / 16]
+        } else {
+            GRA[(n + 127) / 128]
+        };
         assert!(t == find(n));
         n += 1;
     }
@@ -70,7 +74,9 @@ pub fn class_aligned(n: usize, al: usize) -> Option<usize> {
     if n > MAX_SMALL || al > MAX_SMALL {
         return None;
     }
-    SIZES.iter().position(|&c| c as usize >= n.max(1) && c as usize % al == 0)
+    SIZES
+        .iter()
+        .position(|&c| c as usize >= n.max(1) && c as usize % al == 0)
 }
 
 /// `RECIP[c] = ⌈2³² / SIZES[c]⌉`. Para `off < 2¹⁶` (dentro de un span), `(off · RECIP[c]) >> 32` es

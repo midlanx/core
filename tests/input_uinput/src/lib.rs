@@ -21,15 +21,15 @@
 extern crate midlanx_core;
 
 use core::fmt::Write;
+use midland_uapi::consts::*;
+use midland_uapi::types::input_id;
+use midland_uapi::{owned, raw};
 use midlanx_core::epoll::{Epoll, Event};
 use midlanx_core::inotify::Inotify;
-use midlanx_core::input::{classify, decode::bit, wait, Caps, InputDevice, InputState, Kinds};
+use midlanx_core::input::{Caps, InputDevice, InputState, Kinds, classify, decode::bit, wait};
 use midlanx_core::time::{monotonic_us, sleep_ms};
 use midlanx_core::uinput::{Builder, VirtualDevice};
-use midlanx_core::{errno, Errno};
-use midland_uapi::consts::*;
-use midland_uapi::{owned, raw};
-use midland_uapi::types::input_id;
+use midlanx_core::{Errno, errno};
 
 const DEV_NAME: &[u8] = b"midland-input-test";
 const POWER_NAME: &[u8] = b"midland-input-test-power";
@@ -109,7 +109,12 @@ fn s(b: &[u8]) -> &str {
 }
 
 fn id(product: u16) -> input_id {
-    input_id { bustype: BUS_VIRTUAL as u16, vendor: 0x1234, product, version: 1 }
+    input_id {
+        bustype: BUS_VIRTUAL as u16,
+        vendor: 0x1234,
+        product,
+        version: 1,
+    }
 }
 
 /// Un reporte completo: un evento y su `SYN_REPORT`.
@@ -151,7 +156,10 @@ struct Created {
 }
 // SAFETY: un solo thread (la capa Rust no crea threads; ver `late_device`).
 unsafe impl Sync for Created {}
-static CREATED: Created = Created { names: core::cell::UnsafeCell::new([[0; 64]; 8]), n: core::cell::Cell::new(0) };
+static CREATED: Created = Created {
+    names: core::cell::UnsafeCell::new([[0; 64]; 8]),
+    n: core::cell::Cell::new(0),
+};
 
 fn record(r: midlanx_core::Result<VirtualDevice>) -> midlanx_core::Result<VirtualDevice> {
     if let Ok(ud) = &r {
@@ -184,7 +192,9 @@ fn wait_created_gone(deadline: u64) -> usize {
             let mut p = [0u8; 128];
             p[..pre.len()].copy_from_slice(pre);
             p[pre.len()..pre.len() + len].copy_from_slice(&name[..len]);
-            let Ok(path) = core::ffi::CStr::from_bytes_until_nul(&p) else { continue };
+            let Ok(path) = core::ffi::CStr::from_bytes_until_nul(&p) else {
+                continue;
+            };
             if owned::openat(AT_FDCWD, path, (O_RDONLY | O_DIRECTORY | O_CLOEXEC) as i32, 0).is_ok() {
                 left += 1;
             }
@@ -202,7 +212,9 @@ fn setup_device() -> midlanx_core::Result<VirtualDevice> {
     for k in 1..=31 {
         b.key(k)?;
     }
-    for k in [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_A, BTN_LEFT, BTN_RIGHT, BTN_MIDDLE] {
+    for k in [
+        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_A, BTN_LEFT, BTN_RIGHT, BTN_MIDDLE,
+    ] {
         b.key(k)?;
     }
     b.rel(REL_X)?.rel(REL_Y)?.rel(REL_WHEEL)?;
@@ -338,7 +350,10 @@ fn caps_from_sysfs(sys: &[u8]) -> midlanx_core::Result<Caps> {
 /// (el camino "durmió y lo despertó el watch"): eso pide otro thread u otro proceso.
 fn late_device() -> i32 {
     let ino = tri!(Inotify::new(), "inotify_init1");
-    tri!(ino.add_watch(c"/dev/input", IN_CREATE | IN_ATTRIB), "inotify_add_watch(/dev/input)");
+    tri!(
+        ino.add_watch(c"/dev/input", IN_CREATE | IN_ATTRIB),
+        "inotify_add_watch(/dev/input)"
+    );
     let ep = tri!(Epoll::new(), "epoll_create1");
     tri!(ep.add(ino.as_fd(), EPOLLIN, 0), "epoll_ctl(inotify)");
 
@@ -349,7 +364,10 @@ fn late_device() -> i32 {
     let mut evs = [Event { events: 0, data: 0 }; 1];
     let n = tri!(ep.wait(&mut evs, 3000), "epoll_wait(inotify)");
     require!(n == 1, "inotify no avisó que apareció un nodo en /dev/input en 3 s");
-    require!(tri!(ino.drain(), "leer inotify"), "inotify despertó pero no tenía eventos");
+    require!(
+        tri!(ino.drain(), "leer inotify"),
+        "inotify despertó pero no tenía eventos"
+    );
     let notified_ms = (monotonic_us() - t0) / 1000;
 
     // El prefijo del nombre evita tomar un teclado real.
@@ -365,13 +383,23 @@ fn late_device() -> i32 {
         "wait"
     );
     let elapsed_ms = (monotonic_us() - t1) / 1000;
-    require!(taken == 1 && count == 1, "wait devolvió {taken} dispositivos ({count} entregados), esperaba 1");
-    let Some(dev) = found else { return 1 };
-    require!(dev.name() == LATE_NAME, "nombre '{}', esperaba '{}'", s(dev.name()), s(LATE_NAME));
-    require!(dev.kinds().contains(Kinds::KEYBOARD), "kinds = {:?}, esperaba teclado", dev.kinds());
-    outln!(
-        "wait: el teclado tardío avisó por inotify a los {notified_ms} ms y wait lo tomó en {elapsed_ms} ms: ok"
+    require!(
+        taken == 1 && count == 1,
+        "wait devolvió {taken} dispositivos ({count} entregados), esperaba 1"
     );
+    let Some(dev) = found else { return 1 };
+    require!(
+        dev.name() == LATE_NAME,
+        "nombre '{}', esperaba '{}'",
+        s(dev.name()),
+        s(LATE_NAME)
+    );
+    require!(
+        dev.kinds().contains(Kinds::KEYBOARD),
+        "kinds = {:?}, esperaba teclado",
+        dev.kinds()
+    );
+    outln!("wait: el teclado tardío avisó por inotify a los {notified_ms} ms y wait lo tomó en {elapsed_ms} ms: ok");
     drop(dev);
     drop(late);
 
@@ -383,7 +411,10 @@ fn late_device() -> i32 {
     );
     let elapsed_ms = (monotonic_us() - t0) / 1000;
     require!(taken == 0, "wait devolvió {taken}, esperaba 0 (plazo vencido)");
-    require!((250..=1000).contains(&elapsed_ms), "el plazo de 300 ms tardó {elapsed_ms} ms");
+    require!(
+        (250..=1000).contains(&elapsed_ms),
+        "el plazo de 300 ms tardó {elapsed_ms} ms"
+    );
     outln!("wait: plazo vencido sin dispositivos tras {elapsed_ms} ms: ok");
     0
 }
@@ -431,8 +462,17 @@ fn run() -> i32 {
         "kinds = {:?}, esperaba teclado|mouse|rueda",
         dev.kinds()
     );
-    require!(dev.name() == DEV_NAME, "nombre '{}', esperaba '{}'", s(dev.name()), s(DEV_NAME));
-    require!(dev.id().bustype == BUS_VIRTUAL as u16, "bustype 0x{:x}, esperaba BUS_VIRTUAL", dev.id().bustype);
+    require!(
+        dev.name() == DEV_NAME,
+        "nombre '{}', esperaba '{}'",
+        s(dev.name()),
+        s(DEV_NAME)
+    );
+    require!(
+        dev.id().bustype == BUS_VIRTUAL as u16,
+        "bustype 0x{:x}, esperaba BUS_VIRTUAL",
+        dev.id().bustype
+    );
     outln!(
         "dispositivo: {} ({}) bus=0x{:04x} vendor=0x{:04x} product=0x{:04x}",
         s(dev.path()),
@@ -450,7 +490,10 @@ fn run() -> i32 {
     // también al handler de teclado del kernel y se escribirían en la consola del usuario que está
     // en la tty1. Con EVIOCGRAB sólo las ve este fd. Si no se consigue, no se inyecta. El `Grab`
     // es el préstamo exclusivo: de acá en más el dispositivo se usa a través de él.
-    let mut grab = tri!(dev.grab().map_err(|f| f.errno), "EVIOCGRAB (no se inyecta sin grab para no tocar la consola)");
+    let mut grab = tri!(
+        dev.grab().map_err(|f| f.errno),
+        "EVIOCGRAB (no se inyecta sin grab para no tocar la consola)"
+    );
     let mut st = InputState::default();
 
     // --- 1. Movimiento, rueda, botón y tecla ---
@@ -468,7 +511,13 @@ fn run() -> i32 {
         "llegaron {} de 8 reportes en 2 s",
         st.reports
     );
-    require!(st.dx == 13 && st.dy == -5 && st.wheel == -1, "dx={} dy={} wheel={}", st.dx, st.dy, st.wheel);
+    require!(
+        st.dx == 13 && st.dy == -5 && st.wheel == -1,
+        "dx={} dy={} wheel={}",
+        st.dx,
+        st.dy,
+        st.wheel
+    );
     {
         let want: [(u32, i8); 4] = [(BTN_LEFT, 1), (BTN_LEFT, 0), (KEY_ESC, 1), (KEY_ESC, 0)];
         let mut prev = 0;
@@ -486,7 +535,10 @@ fn run() -> i32 {
             );
             require!(k.t_us >= prev, "timestamps decrecientes en la transición {i}");
             let diff = t_now.abs_diff(k.t_us);
-            require!(diff < 1_000_000, "timestamp a {diff} us del reloj monotónico (EVIOCSCLOCKID?)");
+            require!(
+                diff < 1_000_000,
+                "timestamp a {diff} us del reloj monotónico (EVIOCSCLOCKID?)"
+            );
             prev = k.t_us;
         }
         require!(st.next_key().is_none(), "sobraron transiciones en la cola");
@@ -522,7 +574,10 @@ fn run() -> i32 {
         st.dropped - dropped_before >= 1,
         "el kernel no descartó nada: no se ejercitó SYN_DROPPED (¿buffer más grande?)"
     );
-    require!(st.is_down(KEY_A), "tras la resincronización KEY_A debería estar apretada");
+    require!(
+        st.is_down(KEY_A),
+        "tras la resincronización KEY_A debería estar apretada"
+    );
     outln!(
         "SYN_DROPPED: {}, sobrevivieron {} de 2000 unidades de movimiento",
         st.dropped - dropped_before,
@@ -565,16 +620,28 @@ fn run() -> i32 {
     // Un dispositivo con sólo KEY_POWER, como el "Power Button" de esta máquina: tiene EV_KEY pero
     // no es un teclado. No se le inyecta nada, así que no hace falta grab.
     {
-        let pud = tri!(setup_keys(POWER_NAME, KEY_POWER, KEY_POWER), "crear el Power Button virtual");
+        let pud = tri!(
+            setup_keys(POWER_NAME, KEY_POWER, KEY_POWER),
+            "crear el Power Button virtual"
+        );
         match open_event_node(&pud, monotonic_us() + DEADLINE_US) {
             Ok(pdev) => {
-                require!(pdev.name() == POWER_NAME, "nombre '{}', esperaba '{}'", s(pdev.name()), s(POWER_NAME));
+                require!(
+                    pdev.name() == POWER_NAME,
+                    "nombre '{}', esperaba '{}'",
+                    s(pdev.name()),
+                    s(POWER_NAME)
+                );
                 require!(
                     pdev.kinds() == Kinds::NONE,
                     "el Power Button salió con kinds = {:?}: debería ser NONE (no es teclado)",
                     pdev.kinds()
                 );
-                outln!("clasificación negativa: {} ({}) kinds=NONE: ok, no es un teclado", s(pdev.path()), s(pdev.name()));
+                outln!(
+                    "clasificación negativa: {} ({}) kinds=NONE: ok, no es un teclado",
+                    s(pdev.path()),
+                    s(pdev.name())
+                );
             }
             // El nodo nace root:input 0660 y la regla de uaccess (71-midland-input-uaccess.rules)
             // sólo cubre teclados y mouse: que no haya ACL es lo esperable para algo que no es
@@ -586,7 +653,12 @@ fn run() -> i32 {
                 let sys = tri!(pud.sysname(&mut sb), "UI_GET_SYSNAME");
                 let mut nb = [0u8; 128];
                 let name = tri!(read_sysfs(sys, b"name", &mut nb), "leer el nombre por sysfs");
-                require!(name == POWER_NAME, "nombre '{}' en sysfs, esperaba '{}'", s(name), s(POWER_NAME));
+                require!(
+                    name == POWER_NAME,
+                    "nombre '{}' en sysfs, esperaba '{}'",
+                    s(name),
+                    s(POWER_NAME)
+                );
                 let pc = tri!(caps_from_sysfs(sys), "leer las capacidades de {} por sysfs", s(sys));
                 // Sin esto, un sysfs mal leído (todo en cero) daría NONE y pasaría por casualidad.
                 require!(
@@ -595,7 +667,11 @@ fn run() -> i32 {
                     s(sys)
                 );
                 let k = classify(&pc);
-                require!(k == Kinds::NONE, "el Power Button salió con kinds = {:?}: debería ser NONE (no es teclado)", k);
+                require!(
+                    k == Kinds::NONE,
+                    "el Power Button salió con kinds = {:?}: debería ser NONE (no es teclado)",
+                    k
+                );
                 outln!(
                     "clasificación negativa: sin permiso sobre el nodo ({}, esperable: no es teclado ni mouse); \
                      por sysfs ({}): EV_KEY con KEY_POWER, kinds=NONE: ok, no es un teclado",
@@ -605,7 +681,12 @@ fn run() -> i32 {
                 power_via = "sysfs";
             }
             Err(e) => {
-                outln!("FALLA {}:{}: abrir el nodo del Power Button: {}", file!(), line!(), En(e));
+                outln!(
+                    "FALLA {}:{}: abrir el nodo del Power Button: {}",
+                    file!(),
+                    line!(),
+                    En(e)
+                );
                 return 1;
             }
         }
@@ -666,7 +747,10 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             rc = 1;
         }
     } else if rc == 0 {
-        outln!("limpieza: los {} dispositivos de prueba desaparecieron de sysfs", CREATED.n.get());
+        outln!(
+            "limpieza: los {} dispositivos de prueba desaparecieron de sysfs",
+            CREATED.n.get()
+        );
     }
     rc
 }

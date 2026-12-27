@@ -24,11 +24,11 @@ extern crate midlanx_core;
 use core::ffi::CStr;
 use core::fmt::Write;
 use core::hint::black_box;
-use midlanx_core::time::monotonic_ns;
-use midlanx_core::vdso::{self, Source};
 use midland_uapi::consts::*;
 use midland_uapi::types::__kernel_timespec;
 use midland_uapi::{owned, raw};
+use midlanx_core::time::monotonic_ns;
+use midlanx_core::vdso::{self, Source};
 
 const INTERLEAVED: usize = 100_000;
 const BATCH: u64 = 200_000;
@@ -123,7 +123,10 @@ fn vdso_mapping() -> Option<(usize, usize)> {
             break;
         }
     }
-    let hex = |s: &[u8]| s.iter().try_fold(0usize, |a, &c| Some(a * 16 + (c as char).to_digit(16)? as usize));
+    let hex = |s: &[u8]| {
+        s.iter()
+            .try_fold(0usize, |a, &c| Some(a * 16 + (c as char).to_digit(16)? as usize))
+    };
     for line in buf[..len].split(|&c| c == b'\n') {
         if line.ends_with(b"[vdso]") {
             let range = line.split(|&c| c == b' ').next()?;
@@ -154,7 +157,9 @@ fn show(name: &str, r: &[u64; RUNS]) -> u64 {
     let (m, mf) = f(r[RUNS / 2]);
     let (lo, lof) = f(r[0]);
     let (hi, hif) = f(r[RUNS - 1]);
-    outln!("    {name:<40} mediana {m}.{mf:03} ns · min {lo}.{lof:03} · max {hi}.{hif:03} ({RUNS} corridas de {BATCH})");
+    outln!(
+        "    {name:<40} mediana {m}.{mf:03} ns · min {lo}.{lof:03} · max {hi}.{hif:03} ({RUNS} corridas de {BATCH})"
+    );
     r[RUNS / 2]
 }
 
@@ -171,16 +176,29 @@ fn run() -> i32 {
         outln!("FALLA: no hay [vdso] en /proc/self/maps");
         return 1;
     };
-    require!(lo <= addr && addr < hi, "__vdso_clock_gettime en {addr:#x}, fuera de [vdso] {lo:#x}-{hi:#x}");
-    outln!("ok  vDSO: __vdso_clock_gettime@LINUX_2.6 en {addr:#x}, dentro de [vdso] {lo:#x}-{hi:#x} ({} KiB)", (hi - lo) / 1024);
+    require!(
+        lo <= addr && addr < hi,
+        "__vdso_clock_gettime en {addr:#x}, fuera de [vdso] {lo:#x}-{hi:#x}"
+    );
+    outln!(
+        "ok  vDSO: __vdso_clock_gettime@LINUX_2.6 en {addr:#x}, dentro de [vdso] {lo:#x}-{hi:#x} ({} KiB)",
+        (hi - lo) / 1024
+    );
 
     // 2. monotonía intercalada
     let mut s_prev = ns(CLOCK_MONOTONIC, Path::Syscall);
     let mut v_prev = 0;
     for i in 0..INTERLEAVED {
-        let v = if i % 2 == 0 { ns(CLOCK_MONOTONIC, Path::Vdso) } else { monotonic_ns() };
+        let v = if i % 2 == 0 {
+            ns(CLOCK_MONOTONIC, Path::Vdso)
+        } else {
+            monotonic_ns()
+        };
         let s = ns(CLOCK_MONOTONIC, Path::Syscall);
-        require!(s_prev <= v && v <= s, "iteración {i}: syscall {s_prev} ≤ vDSO {v} ≤ syscall {s} no se cumple");
+        require!(
+            s_prev <= v && v <= s,
+            "iteración {i}: syscall {s_prev} ≤ vDSO {v} ≤ syscall {s} no se cumple"
+        );
         require!(v_prev <= v, "iteración {i}: el vDSO retrocedió ({v_prev} → {v})");
         s_prev = s;
         v_prev = v;
@@ -192,7 +210,10 @@ fn run() -> i32 {
         let a = ns(CLOCK_THREAD_CPUTIME_ID, Path::ThreadSyscall);
         let b = ns(CLOCK_THREAD_CPUTIME_ID, Path::Thread);
         let c = ns(CLOCK_THREAD_CPUTIME_ID, Path::ThreadSyscall);
-        require!(a <= b && b <= c, "iteración {i}: thread_cpu syscall {a} ≤ vDSO {b} ≤ syscall {c} no se cumple");
+        require!(
+            a <= b && b <= c,
+            "iteración {i}: thread_cpu syscall {a} ≤ vDSO {b} ≤ syscall {c} no se cumple"
+        );
     }
     outln!("ok  CLOCK_THREAD_CPUTIME_ID por el vDSO: entre dos syscalls, 10000 veces");
 
@@ -203,8 +224,14 @@ fn run() -> i32 {
         let a = ns(CLOCK_MONOTONIC_COARSE, Path::CoarseSyscall);
         let b = ns(CLOCK_MONOTONIC_COARSE, Path::Coarse);
         let c = ns(CLOCK_MONOTONIC_COARSE, Path::CoarseSyscall);
-        require!(a <= b && b <= c, "iteración {i}: coarse syscall {a} ≤ vDSO {b} ≤ syscall {c} no se cumple");
-        require!(c_prev <= b, "iteración {i}: el coarse del vDSO retrocedió ({c_prev} → {b})");
+        require!(
+            a <= b && b <= c,
+            "iteración {i}: coarse syscall {a} ≤ vDSO {b} ≤ syscall {c} no se cumple"
+        );
+        require!(
+            c_prev <= b,
+            "iteración {i}: el coarse del vDSO retrocedió ({c_prev} → {b})"
+        );
         c_prev = b;
     }
     outln!("ok  CLOCK_MONOTONIC_COARSE por el vDSO: entre dos syscalls y sin retroceder, {INTERLEAVED} veces");
@@ -217,7 +244,10 @@ fn run() -> i32 {
     show("CLOCK_THREAD_CPUTIME_ID por la syscall", &per_call(Path::ThreadSyscall));
     let cv = show("CLOCK_MONOTONIC_COARSE por el vDSO", &per_call(Path::Coarse));
     let cs = show("CLOCK_MONOTONIC_COARSE por la syscall", &per_call(Path::CoarseSyscall));
-    require!(cv < cs, "el COARSE por el vDSO ({cv}) no es más barato que por la syscall ({cs})");
+    require!(
+        cv < cs,
+        "el COARSE por el vDSO ({cv}) no es más barato que por la syscall ({cs})"
+    );
     require!(v < s, "el vDSO ({v}) no es más barato que la syscall ({s})");
     outln!("OK");
     0
@@ -246,7 +276,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
             return 2;
         }
     };
-    let Some(n) = arg(3).iter().try_fold(0u64, |a, &c| Some(a * 10 + (c as char).to_digit(10)? as u64)) else {
+    let Some(n) = arg(3)
+        .iter()
+        .try_fold(0u64, |a, &c| Some(a * 10 + (c as char).to_digit(10)? as u64))
+    else {
         outln!("n no es un número");
         return 2;
     };

@@ -35,7 +35,7 @@ pub mod runs;
 
 use classes::{MAX_SMALL, NCLASSES, SIZES};
 use core::alloc::{GlobalAlloc, Layout};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use midland_uapi::consts::*;
 use midland_uapi::raw;
 use rseq::{CAP, NSLOT, SLOT};
@@ -155,7 +155,14 @@ fn die(what: &str, p: usize) -> ! {
 // ── Arrancar: reservar las regiones, con guardas y selladas ──
 fn map(len: usize) -> usize {
     let p = unsafe {
-        raw::mmap(0, len as u64, (PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64, u64::MAX, 0)
+        raw::mmap(
+            0,
+            len as u64,
+            (PROT_READ | PROT_WRITE) as u64,
+            (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64,
+            u64::MAX,
+            0,
+        )
     };
     if p < 0 { 0 } else { p as usize }
 }
@@ -200,7 +207,10 @@ fn init_slow() {
         let st = region(STACK_BYTES, PAGE);
         let a = region(ARENA, HUGE);
         unsafe {
-            R_HUGE.store(raw::madvise(a as u64, ARENA as u64, MADV_HUGEPAGE as i32) as u64, Relaxed);
+            R_HUGE.store(
+                raw::madvise(a as u64, ARENA as u64, MADV_HUGEPAGE as i32) as u64,
+                Relaxed,
+            );
             // Las colas: cada casilla arranca con su número de secuencia (Vyukov).
             let ow = w as *const Owner;
             for k in 0..NOWNERS {
@@ -210,7 +220,14 @@ fn init_slow() {
                 }
             }
         }
-        for (s, l) in [(c, cab_b), (m, meta_b), (o, out_b), (w, own_b), (st, STACK_BYTES), (a, ARENA)] {
+        for (s, l) in [
+            (c, cab_b),
+            (m, meta_b),
+            (o, out_b),
+            (w, own_b),
+            (st, STACK_BYTES),
+            (a, ARENA),
+        ] {
             seal(s - PAGE, l + 2 * PAGE);
         }
         CAB.store(c, Relaxed);
@@ -245,7 +262,6 @@ fn unlock(l: &AtomicU32) {
 static ARENA_LOCK: AtomicU32 = AtomicU32::new(0);
 /// Las corridas libres de la arena (`runs.rs`), con el lock de la arena.
 static RUNS: runs::Runs = runs::Runs::new(NSPANS);
-
 
 // ── Las cuentas, para las pruebas ──
 pub struct Stats {
@@ -383,7 +399,11 @@ pub fn maintain(age: u32) -> (usize, usize) {
                 let m = meta(s as usize);
                 let next = m.next.load(Relaxed);
                 if m.count.load(Relaxed) == 0 && old(m.since.load(Relaxed)) {
-                    if prev == NONE { ow.partial[c].store(next, Relaxed) } else { meta(prev as usize).next.store(next, Relaxed) }
+                    if prev == NONE {
+                        ow.partial[c].store(next, Relaxed)
+                    } else {
+                        meta(prev as usize).next.store(next, Relaxed)
+                    }
                     m.listed.store(0, Relaxed);
                     // Ya llevaba `age` pasadas vacío: vuelve a la arena con su antigüedad.
                     give_spans(s as usize, 1, m.since.load(Relaxed));
@@ -456,7 +476,16 @@ fn new_span(o: usize, c: usize) -> Option<usize> {
     let b = out(s);
     for w in 0..64 {
         let lo = w * 64;
-        b[w].store(if lo >= nb { u64::MAX } else if lo + 64 <= nb { 0 } else { u64::MAX << (nb - lo) }, Relaxed);
+        b[w].store(
+            if lo >= nb {
+                u64::MAX
+            } else if lo + 64 <= nb {
+                0
+            } else {
+                u64::MAX << (nb - lo)
+            },
+            Relaxed,
+        );
     }
     let m = meta(s);
     m.count.store(0, Relaxed);
@@ -601,7 +630,11 @@ fn alloc_fallback(c: usize) -> *mut u8 {
     let mut got = [0usize; 1];
     let k = take_blocks(FALLBACK, c, &mut got);
     unlock(&ow.lock);
-    if k == 0 { core::ptr::null_mut() } else { got[0] as *mut u8 }
+    if k == 0 {
+        core::ptr::null_mut()
+    } else {
+        got[0] as *mut u8
+    }
 }
 
 #[cold]
@@ -612,7 +645,9 @@ fn alloc_large(size: usize, align: usize) -> *mut u8 {
     }
     let n = size.div_ceil(SPAN).max(1);
     maybe_maintain();
-    let Some(s) = take_spans(n) else { return core::ptr::null_mut() };
+    let Some(s) = take_spans(n) else {
+        return core::ptr::null_mut();
+    };
     N_LARGE.fetch_add(1, Relaxed);
     meta(s).count.store(n as u32, Relaxed);
     cab(s).store(header(ST_LARGE, 0, 0), Release);
@@ -623,7 +658,11 @@ fn alloc_large(size: usize, align: usize) -> *mut u8 {
 #[inline(always)]
 fn class_for(size: usize, align: usize) -> Option<usize> {
     let size = size.max(1);
-    if align <= 16 { classes::class_of(size) } else { classes::class_aligned(size, align) }
+    if align <= 16 {
+        classes::class_of(size)
+    } else {
+        classes::class_aligned(size, align)
+    }
 }
 
 // ── free ──
@@ -639,7 +678,10 @@ fn dealloc_checked(p: usize, l: Layout) {
         (ST_SMALL, Some(c)) => {
             // La verificación del Layout: sólo lee (la cabecera ya hacía falta).
             if (h >> 8 & 0xff) as usize != c {
-                die("el Layout del dealloc no es el del bloque (otro tamaño o alineación)", p);
+                die(
+                    "el Layout del dealloc no es el del bloque (otro tamaño o alineación)",
+                    p,
+                );
             }
             let bo = off & (SPAN - 1);
             if classes::block_index(bo, c) * SIZES[c] as usize != bo {
@@ -648,7 +690,9 @@ fn dealloc_checked(p: usize, l: Layout) {
             free_small(s, c, p);
         }
         (ST_LARGE, None) => free_large(s, p, l),
-        (ST_LARGE, Some(_)) | (ST_SMALL, None) => die("el Layout del dealloc no es el del bloque (chico contra grande)", p),
+        (ST_LARGE, Some(_)) | (ST_SMALL, None) => {
+            die("el Layout del dealloc no es el del bloque (chico contra grande)", p)
+        }
         _ => die("free de un bloque que no está en uso (o de un span libre)", p),
     }
 }
@@ -729,7 +773,10 @@ fn free_large(s: usize, p: usize, l: Layout) {
     if l.size().div_ceil(SPAN).max(1) != n {
         die("el Layout del dealloc no es el del bloque grande (otro tamaño)", p);
     }
-    if cab(s).compare_exchange(header(ST_LARGE, 0, 0), header(ST_FREE, 0, 0), AcqRel, Relaxed).is_err() {
+    if cab(s)
+        .compare_exchange(header(ST_LARGE, 0, 0), header(ST_FREE, 0, 0), AcqRel, Relaxed)
+        .is_err()
+    {
         die("free doble (grande)", p);
     }
     give_spans(s, n, PASS.load(Relaxed));

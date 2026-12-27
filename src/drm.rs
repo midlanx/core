@@ -18,17 +18,17 @@
 //! puede evitar; [`Card::is_master`] dice si pasó.
 
 use crate::dma_buf::DmaBuf;
-use crate::{check, errno, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check, errno};
 use core::ffi::CStr;
 use midland_uapi::consts::{AT_FDCWD, DRM_CLOEXEC, DRM_MODE_FB_MODIFIERS, DRM_RDWR, EINVAL, O_CLOEXEC, O_RDWR};
 use midland_uapi::ioctl::{
-    DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_GET_CAP, DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_CLOSEFB,
-    DRM_IOCTL_MODE_CREATE_DUMB, DRM_IOCTL_MODE_DESTROY_DUMB, DRM_IOCTL_MODE_RMFB,
-    DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD, DRM_IOCTL_SET_CLIENT_CAP,
+    DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_GET_CAP, DRM_IOCTL_MODE_ADDFB2, DRM_IOCTL_MODE_CLOSEFB, DRM_IOCTL_MODE_CREATE_DUMB,
+    DRM_IOCTL_MODE_DESTROY_DUMB, DRM_IOCTL_MODE_RMFB, DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_PRIME_HANDLE_TO_FD,
+    DRM_IOCTL_SET_CLIENT_CAP,
 };
 use midland_uapi::types::{
-    drm_gem_close, drm_get_cap, drm_mode_closefb, drm_mode_create_dumb, drm_mode_destroy_dumb,
-    drm_mode_fb_cmd2, drm_prime_handle, drm_set_client_cap,
+    drm_gem_close, drm_get_cap, drm_mode_closefb, drm_mode_create_dumb, drm_mode_destroy_dumb, drm_mode_fb_cmd2,
+    drm_prime_handle, drm_set_client_cap,
 };
 use midland_uapi::{owned, raw};
 
@@ -105,7 +105,9 @@ impl Card {
     /// Abre `path` (lectura y escritura, close-on-exec). Si nadie es master, este fd pasa a serlo:
     /// ver el comentario del módulo.
     pub fn open(path: &CStr) -> Result<Card> {
-        Ok(Card { fd: owned::openat(AT_FDCWD, path, (O_RDWR | O_CLOEXEC) as i32, 0)? })
+        Ok(Card {
+            fd: owned::openat(AT_FDCWD, path, (O_RDWR | O_CLOEXEC) as i32, 0)?,
+        })
     }
 
     /// Abre el nodo de KMS de la máquina ([`kms_path`]), sea `card0` o no.
@@ -121,14 +123,20 @@ impl Card {
 
     /// `DRM_IOCTL_GET_CAP` (`DRM_CAP_*`). No pide master.
     pub fn get_cap(&self, cap: u32) -> Result<u64> {
-        let mut c = drm_get_cap { capability: cap as u64, value: 0 };
+        let mut c = drm_get_cap {
+            capability: cap as u64,
+            value: 0,
+        };
         ioctl(&self.fd, DRM_IOCTL_GET_CAP, &mut c)?;
         Ok(c.value)
     }
 
     /// `DRM_IOCTL_SET_CLIENT_CAP` (`DRM_CLIENT_CAP_*`): vale para este fd.
     pub fn set_client_cap(&self, cap: u32, value: u64) -> Result<()> {
-        let mut c = drm_set_client_cap { capability: cap as u64, value };
+        let mut c = drm_set_client_cap {
+            capability: cap as u64,
+            value,
+        };
         ioctl(&self.fd, DRM_IOCTL_SET_CLIENT_CAP, &mut c).map(|_| ())
     }
 
@@ -153,17 +161,37 @@ impl Card {
     /// [`GemHandle`] del mismo buffer comparten el handle, y el primero que se suelta lo cierra
     /// para los dos. Quien importe tiene que importar cada buffer una sola vez por `Card`.
     pub fn import(&self, buf: &DmaBuf) -> Result<GemHandle<'_>> {
-        let mut p = drm_prime_handle { handle: 0, flags: 0, fd: buf.as_fd().as_raw() };
+        let mut p = drm_prime_handle {
+            handle: 0,
+            flags: 0,
+            fd: buf.as_fd().as_raw(),
+        };
         ioctl(&self.fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &mut p)?;
-        Ok(GemHandle { card: self, handle: p.handle })
+        Ok(GemHandle {
+            card: self,
+            handle: p.handle,
+        })
     }
 
     /// Un dumb buffer: memoria lineal que KMS puede escanear y la CPU escribir, sin GPU
     /// (`DRM_IOCTL_MODE_CREATE_DUMB`, sin master). Para pruebas y para lo que no dibuja radv.
     pub fn create_dumb(&self, width: u32, height: u32, bpp: u32) -> Result<DumbBuffer<'_>> {
-        let mut c = drm_mode_create_dumb { height, width, bpp, flags: 0, handle: 0, pitch: 0, size: 0 };
+        let mut c = drm_mode_create_dumb {
+            height,
+            width,
+            bpp,
+            flags: 0,
+            handle: 0,
+            pitch: 0,
+            size: 0,
+        };
         ioctl(&self.fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut c)?;
-        Ok(DumbBuffer { card: self, handle: c.handle, pitch: c.pitch, size: c.size })
+        Ok(DumbBuffer {
+            card: self,
+            handle: c.handle,
+            pitch: c.pitch,
+            size: c.size,
+        })
     }
 
     /// Crea un framebuffer (`DRM_IOCTL_MODE_ADDFB2`, sin master). `modifier`: `None` es el layout
@@ -197,7 +225,10 @@ impl Card {
             f.modifier[i] = modifier.unwrap_or(0);
         }
         ioctl(&self.fd, DRM_IOCTL_MODE_ADDFB2, &mut f)?;
-        Ok(Framebuffer { card: self, id: f.fb_id })
+        Ok(Framebuffer {
+            card: self,
+            id: f.fb_id,
+        })
     }
 
     pub fn as_fd(&self) -> BorrowedFd<'_> {
@@ -234,11 +265,17 @@ impl GemHandle<'_> {
 
 impl Drop for GemHandle<'_> {
     fn drop(&mut self) {
-        let mut c = drm_gem_close { handle: self.handle, pad: 0 };
+        let mut c = drm_gem_close {
+            handle: self.handle,
+            pad: 0,
+        };
         // Un EINVAL es que el handle ya no existía: otro GemHandle del mismo buffer lo cerró
         // (ver Card::import). Fallar ruidoso, como OwnedFd con EBADF.
         if let Err(e) = ioctl(&self.card.fd, DRM_IOCTL_GEM_CLOSE, &mut c) {
-            panic!("GemHandle {}: GEM_CLOSE dio errno {}; ¿se importó dos veces el mismo dma-buf?", self.handle, e.0);
+            panic!(
+                "GemHandle {}: GEM_CLOSE dio errno {}; ¿se importó dos veces el mismo dma-buf?",
+                self.handle, e.0
+            );
         }
     }
 }
@@ -266,7 +303,11 @@ impl DumbBuffer<'_> {
     /// Lo exporta como dma-buf (`DRM_IOCTL_PRIME_HANDLE_TO_FD`). El dma-buf mantiene viva la
     /// memoria aunque se suelte el `DumbBuffer`.
     pub fn export(&self) -> Result<DmaBuf> {
-        let mut p = drm_prime_handle { handle: self.handle, flags: DRM_CLOEXEC | DRM_RDWR, fd: -1 };
+        let mut p = drm_prime_handle {
+            handle: self.handle,
+            flags: DRM_CLOEXEC | DRM_RDWR,
+            fd: -1,
+        };
         ioctl(&self.card.fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &mut p)?;
         // SAFETY: el kernel creó `fd` para nosotros (drm_gem_prime_handle_to_fd, fd_install).
         Ok(DmaBuf::from_fd(unsafe { OwnedFd::from_raw(p.fd) }))

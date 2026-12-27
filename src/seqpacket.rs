@@ -13,7 +13,7 @@
 //! `user_msghdr` sale generado por `just uapi-ui`; `cmsghdr` y las constantes de socket, a mano
 //! con asserts de layout (ver el comentario de abajo: se verificaron contra el header del kernel).
 
-use crate::{check, errno, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check, errno};
 use core::mem::size_of;
 use midland_uapi::consts::{EINTR, EMSGSIZE, EPROTO, O_CLOEXEC, SOL_SOCKET};
 use midland_uapi::raw;
@@ -79,7 +79,12 @@ impl SeqPacket {
     pub fn pair() -> Result<(SeqPacket, SeqPacket)> {
         let mut sv = [-1i32; 2];
         check(unsafe {
-            raw::socketpair(AF_UNIX as i32, (SOCK_SEQPACKET | SOCK_CLOEXEC) as i32, 0, sv.as_mut_ptr())
+            raw::socketpair(
+                AF_UNIX as i32,
+                (SOCK_SEQPACKET | SOCK_CLOEXEC) as i32,
+                0,
+                sv.as_mut_ptr(),
+            )
         })?;
         let (a, b) = unsafe { (OwnedFd::from_raw(sv[0]), OwnedFd::from_raw(sv[1])) };
         Ok((SeqPacket { fd: a }, SeqPacket { fd: b }))
@@ -114,7 +119,10 @@ impl SeqPacket {
     }
 
     fn send_flags(&self, data: &[u8], fd: Option<BorrowedFd<'_>>, flags: u32) -> Result<()> {
-        let mut iov = iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() as u64 };
+        let mut iov = iovec {
+            iov_base: data.as_ptr() as *mut _,
+            iov_len: data.len() as u64,
+        };
         let mut ctl = Ctl::<SPACE_ONE>([0; SPACE_ONE]);
         let mut msg = user_msghdr {
             msg_name: core::ptr::null_mut(),
@@ -152,7 +160,10 @@ impl SeqPacket {
     /// Recibe un datagrama en `buf`: devuelve cuántos bytes y el fd que traía (si traía uno).
     /// Bloquea hasta que haya un mensaje. `Ok((0, None))` es un datagrama vacío o el par cerrado.
     pub fn recv(&self, buf: &mut [u8]) -> Result<(usize, Option<OwnedFd>)> {
-        let mut iov = iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() as u64 };
+        let mut iov = iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len() as u64,
+        };
         let mut ctl = Ctl::<RECV_CTL>([0; RECV_CTL]);
         let mut msg = user_msghdr {
             msg_name: core::ptr::null_mut(),

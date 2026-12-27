@@ -5,13 +5,13 @@
 //!   syscalls; sólo se entra al kernel si hay que dormir o despertar.
 //! - [`wait_any`]: esperar varias palabras a la vez con `futex_waitv` (kernel ≥ 5.16).
 
-use crate::{check, errno, Errno, Result};
+use crate::{Errno, Result, check, errno};
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU32, Ordering};
 use midland_uapi::consts::{
-    CLOCK_MONOTONIC, EAGAIN, EINTR, EINVAL, ETIMEDOUT, FUTEX2_PRIVATE, FUTEX2_SIZE_U32, FUTEX_PRIVATE_FLAG,
-    FUTEX_WAIT, FUTEX_WAKE,
+    CLOCK_MONOTONIC, EAGAIN, EINTR, EINVAL, ETIMEDOUT, FUTEX_PRIVATE_FLAG, FUTEX_WAIT, FUTEX_WAKE, FUTEX2_PRIVATE,
+    FUTEX2_SIZE_U32,
 };
 use midland_uapi::raw;
 use midland_uapi::types::{__kernel_timespec, futex_waitv};
@@ -20,16 +20,28 @@ use midland_uapi::types::{__kernel_timespec, futex_waitv};
 /// no era `expected`, o por una señal: quien llama vuelve a mirar su condición.
 pub fn futex_wait(word: &AtomicU32, expected: u32) {
     unsafe {
-        raw::futex(word.as_ptr(), (FUTEX_WAIT | FUTEX_PRIVATE_FLAG) as i32, expected, core::ptr::null(),
-                   core::ptr::null_mut(), 0);
+        raw::futex(
+            word.as_ptr(),
+            (FUTEX_WAIT | FUTEX_PRIVATE_FLAG) as i32,
+            expected,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            0,
+        );
     }
 }
 
 /// Despierta hasta `n` threads dormidos en `word`. Devuelve cuántos despertó.
 pub fn futex_wake(word: &AtomicU32, n: u32) -> usize {
     let r = unsafe {
-        raw::futex(word.as_ptr(), (FUTEX_WAKE | FUTEX_PRIVATE_FLAG) as i32, n, core::ptr::null(),
-                   core::ptr::null_mut(), 0)
+        raw::futex(
+            word.as_ptr(),
+            (FUTEX_WAKE | FUTEX_PRIVATE_FLAG) as i32,
+            n,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            0,
+        )
     };
     if r < 0 { 0 } else { r as usize }
 }
@@ -44,11 +56,18 @@ unsafe impl<T: Send> Sync for Mutex<T> {}
 
 impl<T> Mutex<T> {
     pub const fn new(v: T) -> Mutex<T> {
-        Mutex { state: AtomicU32::new(0), data: UnsafeCell::new(v) }
+        Mutex {
+            state: AtomicU32::new(0),
+            data: UnsafeCell::new(v),
+        }
     }
 
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        if self
+            .state
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             self.lock_contended();
         }
         MutexGuard { m: self }
@@ -68,7 +87,10 @@ impl<T> Mutex<T> {
     }
 
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok().map(|_| MutexGuard { m: self })
+        self.state
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| MutexGuard { m: self })
     }
 
     pub fn into_inner(self) -> T {
@@ -111,7 +133,12 @@ pub fn wait_any(words: &[(&AtomicU32, u32)], timeout_ns: Option<u64>) -> Result<
     if words.is_empty() || words.len() > MAX {
         return Err(errno(EINVAL));
     }
-    let mut w = [futex_waitv { val: 0, uaddr: 0, flags: 0, __reserved: 0 }; MAX];
+    let mut w = [futex_waitv {
+        val: 0,
+        uaddr: 0,
+        flags: 0,
+        __reserved: 0,
+    }; MAX];
     for (i, (word, expected)) in words.iter().enumerate() {
         w[i] = futex_waitv {
             val: *expected as u64,
@@ -127,7 +154,10 @@ pub fn wait_any(words: &[(&AtomicU32, u32)], timeout_ns: Option<u64>) -> Result<
         Some(ns) => {
             let now = crate::time::monotonic_ns();
             let t = now + ns;
-            abs = __kernel_timespec { tv_sec: (t / 1_000_000_000) as i64, tv_nsec: (t % 1_000_000_000) as i64 };
+            abs = __kernel_timespec {
+                tv_sec: (t / 1_000_000_000) as i64,
+                tv_nsec: (t % 1_000_000_000) as i64,
+            };
             &mut abs as *mut __kernel_timespec
         }
     };
