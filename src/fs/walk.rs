@@ -10,7 +10,7 @@ use crate::{Errno, Result, check, errno};
 use core::ffi::CStr;
 use core::mem::offset_of;
 use midland_uapi::consts::{
-    AT_FDCWD, ENOMEM, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_RDONLY, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
+    AT_FDCWD, ENOENT, ENOMEM, ENOTDIR, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_RDONLY, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
 };
 use midland_uapi::types::linux_dirent64;
 use midland_uapi::{owned, raw};
@@ -253,8 +253,9 @@ impl Walk {
         let st = match stat(At::Path { path, follow }) {
             Ok(st) => st,
             Err(e) => {
+                let nothing_there = e == errno(ENOENT) || e == errno(ENOTDIR);
                 match stat(At::Path { path, follow: false }) {
-                    Ok(st) if follow && st.stx_mode as u32 & S_IFMT == S_IFLNK => {
+                    Ok(st) if follow && nothing_there && st.stx_mode as u32 & S_IFMT == S_IFLNK => {
                         node.kind = Kind::SymlinkBroken;
                         node.ino = st.stx_ino;
                         node.stat = Some(st);

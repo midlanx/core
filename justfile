@@ -141,7 +141,9 @@ features-test: build-alloc
     d=$(mktemp -d -p build); trap 'rm -rf "$d"' EXIT
     timeout 300 "$b" "$d"
     timeout 300 "$b" "$d" old
-    cmp <("$b" src walk | sort) <(find src | sort)
+    "$b" src walk | sort > "$d/walk"
+    find src | sort > "$d/find"
+    cmp "$d/walk" "$d/find"
     echo "ok    walk visits the same as find"
 
 # El reloj del mantenimiento del malloc (CLOCK_MONOTONIC_COARSE) va por el vDSO: malloc_midland no hace ninguna
@@ -168,7 +170,9 @@ alloc-dueno-test: build-alloc
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{root}}"
-    if (( $(nproc) < 8 )); then echo "SKIP: alloc_dueno fija hilos a las CPU 0 a 7 y acá hay $(nproc)"; exit 77; fi
+    for c in {0..7}; do
+      taskset -c "$c" true 2>/dev/null || { echo "SKIP: alloc_dueno fija hilos a las CPU 0 a 7 y acá no se puede usar la $c"; exit 77; }
+    done
     b=tests/alloc/target/x86_64-unknown-linux-midland/release/alloc_dueno
     echo "==> kernel $(uname -r) · $(nproc) CPU · $(grep -ow -m1 pku /proc/cpuinfo || echo 'sin pku') · carga $(cut -d' ' -f1-3 /proc/loadavg)"
     rc=0; timeout 900 "$b" || rc=$?
@@ -429,30 +433,37 @@ ci-prueba +receta:
 ci-pruebas-libc:
     #!/usr/bin/env bash
     set -uo pipefail
-    fallas=0
+    fallas=0; skips=0
+    out=$(mktemp); trap 'rm -f "$out"' EXIT
+    run() {  # ci-prueba exits 0 on a SKIP: it is read from its last line
+      just ci-prueba "$@" 2>&1 | tee "$out" || fallas=$((fallas + 1))
+      if grep -q '^######## SKIP ' "$out"; then skips=$((skips + 1)); fi
+    }
     for n in input_decode input_uinput input_probe kms_types_mem kms_types_card0 event_loop seqpacket vdso_clock; do
-      just ci-prueba rust-input-test "$n" || fallas=$((fallas + 1))
+      run rust-input-test "$n"
     done
-    for n in input_decode input_uinput input_probe; do just ci-prueba input-test "$n" || fallas=$((fallas + 1)); done
+    for n in input_decode input_uinput input_probe; do run input-test "$n"; done
     (( fallas == 0 )) || { echo "FALLA: $fallas pruebas" >&2; exit 1; }
+    (( skips == 0 )) || { echo "SKIP: $skips pruebas no corrieron"; exit 77; }
 
-# Corre los pasos sin cortar en el primero: `paso <nombre> <comando…>`, y al final `resumen` (1 si algo falló).
+# Corre los pasos sin cortar en el primero: `paso <nombre> <comando…>`, y al final `resumen` (1 si algo falló, 77 si algo no corrió).
 _pasos_fn := '''
-lineas=(); fallas=0
+lineas=(); fallas=0; skips=0
 paso() {
   local n=$1 rc=0; shift
   echo; echo "######## $n"
   "$@" || rc=$?
   echo "######## $n: rc=$rc"
   if (( rc == 0 )); then lineas+=("OK     $n")
-  elif (( rc == 77 )); then lineas+=("SKIP   $n")
+  elif (( rc == 77 )); then lineas+=("SKIP   $n"); skips=$((skips + 1))
   else lineas+=("FALLA  $n (rc $rc)"); fallas=$((fallas + 1)); fi
 }
 resumen() {
   echo; echo "######## resumen"
   printf '%s\n' "${lineas[@]}"
-  echo "######## $fallas fallas"
-  (( fallas == 0 ))
+  echo "######## $fallas fallas, $skips sin correr"
+  (( fallas == 0 )) || return 1
+  (( skips == 0 )) || return 77
 }
 '''
 
@@ -642,7 +653,10 @@ perf-syscalls +cmd:
       tracepoint:raw_syscalls:sys_exit /pid == cpid && @t[tid]/ { $d = nsecs - @t[tid];
         @cantidad[args->id] = count(); @ns_total[args->id] = sum($d); @ns_promedio[args->id] = avg($d); delete(@t[tid]); }
       END { clear(@t); }'
-    medir bpftrace -q -c {{quote(cmd)}} -e "$prog" | grep -E '^@|^$'
+    # Before the filter, which would drop the reason of a SKIP and its 77.
+    rc=0; out=$(medir bpftrace -q -c {{quote(cmd)}} -e "$prog") || rc=$?
+    if (( rc != 0 )); then echo "$out"; exit "$rc"; fi
+    grep -E '^@|^$' <<< "$out"
 
 # La latencia de las syscalls de un proceso que ya corre, por nombre, en histogramas (cap. 15), durante
 # `segundos`.

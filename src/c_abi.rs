@@ -173,6 +173,19 @@ unsafe fn bytes<'a>(p: *mut c_void, n: usize) -> &'a mut [u8] {
     }
 }
 
+/// [`bytes`], only for reading.
+///
+/// # Safety
+/// `p` points to `n` bytes that nobody writes.
+#[cfg(feature = "fs")]
+unsafe fn const_bytes<'a>(p: *const c_void, n: usize) -> &'a [u8] {
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(p.cast(), n) }
+    }
+}
+
 /// Reads an attribute of `path`, or of `fd` if `path` is null. Returns its size, or the negative errno. With `len` 0 it
 /// only asks for the size.
 ///
@@ -216,7 +229,7 @@ pub unsafe extern "C" fn midlanx_xattr_set(
         code(xattr::set(
             at(fd, path, follow),
             CStr::from_ptr(name),
-            bytes(value.cast_mut(), len),
+            const_bytes(value, len),
             flags,
         ))
     }
@@ -441,15 +454,15 @@ pub unsafe extern "C" fn midlanx_group(
 ) -> i32 {
     unsafe {
         *found = false;
-        let buf = bytes(buf, len);
-        let all = buf.as_mut_ptr_range();
-        code(users::group(key(name, gid), buf).and_then(|g| {
+        // The array is written through `first`, not through the slice, which belongs to `g`.
+        let first = buf.cast::<u8>();
+        code(users::group(key(name, gid), bytes(buf, len)).and_then(|g| {
             let Some(g) = g else { return Ok(()) };
             // The array of pointers goes after the texts, which end with the members.
-            let start = all.start.add(g.end().offset_from_unsigned(all.start));
+            let start = first.add(g.end().offset_from_unsigned(first));
             let start = start.wrapping_add(start.align_offset(align_of::<*const c_char>()));
             let n = g.members().count() + 1;
-            if (start as usize).saturating_add(n * size_of::<*const c_char>()) > all.end as usize {
+            if (start as usize).saturating_add(n * size_of::<*const c_char>()) > first as usize + len {
                 return Err(crate::errno(midland_uapi::consts::ERANGE));
             }
             let members = start.cast::<*const c_char>();

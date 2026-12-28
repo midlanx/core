@@ -1,4 +1,7 @@
 use crate::{check, say};
+use alloc::ffi::CString;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::mem::MaybeUninit;
 use core::ptr::null;
@@ -86,26 +89,35 @@ pub fn all() {
 
 /// Every group of this machine from C, with the array of members at any alignment and with buffers that grow.
 fn from_c() {
-    let mut text = [0u8; 32 << 10];
+    let mut text = Vec::new();
     let fd = owned::openat(AT_FDCWD, c"/etc/group", (O_RDONLY | O_CLOEXEC) as i32, 0).unwrap();
-    let n = unsafe { raw::read(fd.as_raw() as u32, text.as_mut_ptr(), text.len() as u64) } as usize;
-    assert!(n < text.len());
+    loop {
+        let mut b = [0u8; 4096];
+        let n = unsafe { raw::read(fd.as_raw() as u32, b.as_mut_ptr(), b.len() as u64) };
+        assert!(n >= 0, "/etc/group: {n}");
+        if n == 0 {
+            break;
+        }
+        text.extend_from_slice(&b[..n as usize]);
+    }
     let (mut groups, mut members, mut bad) = (0, 0, 0);
-    let mut buf = [0u8; 4096];
-    for line in text[..n].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+    let mut buf = vec![0u8; 4096];
+    for line in text.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
         let mut f = line.split(|&c| c == b':');
         let (name, _, _, list) = (f.next().unwrap(), f.next(), f.next(), f.next().unwrap());
-        let mut c_name = [0u8; 64];
-        c_name[..name.len()].copy_from_slice(name);
+        let c_name = CString::new(name).unwrap();
         groups += 1;
         for shift in 0..8 {
             let mut len = 0;
             let g = loop {
+                if buf.len() <= shift + len {
+                    buf.resize(2 * buf.len(), 0);
+                }
                 let (mut g, mut found) = (MaybeUninit::<RawGroup>::uninit(), false);
                 let r = unsafe {
                     let p = buf.as_mut_ptr().add(shift);
                     p.add(len).write(0xa5);
-                    let r = midlanx_group(c_name.as_ptr().cast(), 0, g.as_mut_ptr(), p.cast(), len, &mut found);
+                    let r = midlanx_group(c_name.as_ptr(), 0, g.as_mut_ptr(), p.cast(), len, &mut found);
                     bad += (*p.add(len) != 0xa5) as usize; // wrote past the end
                     r
                 };
@@ -134,9 +146,9 @@ fn from_c() {
     let (mut u, mut found) = (MaybeUninit::<RawUser>::uninit(), true);
     let r = unsafe {
         let p = buf.as_mut_ptr().cast();
-        let root = midlanx_user(null(), 0, u.as_mut_ptr(), p, 4096, &mut found);
+        let root = midlanx_user(null(), 0, u.as_mut_ptr(), p, buf.len(), &mut found);
         let ok = root == 0 && found && CStr::from_ptr(u.assume_init_ref().name) == c"root";
-        let none = midlanx_user(c"no such user".as_ptr(), 0, u.as_mut_ptr(), p, 4096, &mut found);
+        let none = midlanx_user(c"no such user".as_ptr(), 0, u.as_mut_ptr(), p, buf.len(), &mut found);
         ok && none == 0 && !found
     };
     check(

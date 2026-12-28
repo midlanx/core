@@ -146,4 +146,5 @@ jobs:
       - uses: ./.github/actions/just
       - run: rustup component add rust-src
       - run: just sdk-bajar
-      - run: just ci-pruebas-libc
+      # 77: some test could not run, and the summary of the job says which one.
+      - run: just ci-pruebas-libc || [[ $? == 77 ]]

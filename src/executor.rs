@@ -1,8 +1,8 @@
 //! Runs jobs on a pool of threads, now or after a delay ([`Executor`]), and a queue for a single thread that also waits
 //! on fds ([`EventQueue`]). Feature `executor`.
 //!
-//! A job is an opaque pointer: whoever starts the executor says how to run it. Jobs start in the order they were
-//! pushed. The queues live in the heap and grow as needed; running out of memory aborts, since a lost job would hang
+//! A job is an opaque pointer: whoever starts the executor says how to run it. Jobs leave the queue in the order they
+//! were pushed; with more than one worker, that is not always the order in which they start. The queues live in the heap and grow as needed; running out of memory aborts, since a lost job would hang
 //! whoever waits for it.
 
 use crate::epoll::{Epoll, Event};
@@ -88,30 +88,63 @@ pub struct Executor {
     delays: Mutex<Delays>,
     /// Changes when the earliest deadline does.
     earlier: AtomicU32,
+    /// [`STARTING`] until every thread exists.
+    state: AtomicU32,
     run: Run,
 }
 
+const STARTING: u32 = 0;
+const RUNNING: u32 = 1;
+const CANCELLED: u32 = 2;
+
 impl Executor {
-    /// Starts `workers` threads that run jobs, and one more for the delays. If one cannot be created, the error comes
-    /// back and those already created stay asleep.
+    /// Starts `workers` threads that run jobs, and one more for the delays. If one cannot be created, those already
+    /// created end and the error comes back.
     pub fn start(workers: usize, run: Run) -> Result<&'static Executor> {
         if workers == 0 {
             return Err(errno(EINVAL));
         }
-        let e: &'static Executor = Box::leak(Box::new(Executor {
+        let owned = Box::into_raw(Box::new(Executor {
             jobs: Jobs::new(),
             delays: Mutex::new(Delays {
                 heap: BinaryHeap::new(),
                 arrivals: 0,
             }),
             earlier: AtomicU32::new(0),
+            state: AtomicU32::new(STARTING),
             run,
         }));
-        for _ in 0..workers {
-            core::mem::forget(thread::spawn(move || e.work())?);
+        // SAFETY: it is freed only below, once no thread uses it.
+        let e: &'static Executor = unsafe { &*owned };
+        let mut threads = Vec::new();
+        let created = (0..=workers).try_for_each(|i| {
+            threads.push(thread::spawn(move || e.thread(i == workers))?);
+            Ok(())
+        });
+        e.state.store(if created.is_ok() { RUNNING } else { CANCELLED }, SeqCst);
+        futex_wake(&e.state, u32::MAX);
+        match created {
+            Ok(()) => {
+                threads.into_iter().for_each(core::mem::forget);
+                Ok(e)
+            }
+            Err(error) => {
+                threads.into_iter().for_each(|t| t.join());
+                // SAFETY: from `Box::into_raw`, and its threads have ended.
+                drop(unsafe { Box::from_raw(owned) });
+                Err(error)
+            }
         }
-        core::mem::forget(thread::spawn(move || e.watch_delays())?);
-        Ok(e)
+    }
+
+    fn thread(&self, delays: bool) {
+        while self.state.load(SeqCst) == STARTING {
+            futex_wait(&self.state, STARTING);
+        }
+        if self.state.load(SeqCst) == CANCELLED {
+            return;
+        }
+        if delays { self.watch_delays() } else { self.work() }
     }
 
     pub fn push(&self, job: Job) {

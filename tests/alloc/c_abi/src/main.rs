@@ -55,12 +55,26 @@ pub unsafe extern "C" fn _start() -> ! {
 }
 
 extern "C" fn start_rust(_: *const usize) -> ! {
+    // In a child, since what it checks for is a crash.
+    let without_threads = before_init();
     if let Err(e) = thread::init_main() {
         let _ = writeln!(Out, "FALLA: init_main: {e:?}");
         unsafe { raw::exit_group(1) }
     }
+    check(
+        without_threads == 0,
+        format_args!("before init_main: no current thread, and fork works (status {without_threads:#x})"),
+    );
     let code = main();
     unsafe { raw::exit_group(code) }
+}
+
+/// The functions that can be called without `init_main`. Gives the status of `wait4`.
+fn before_init() -> i32 {
+    en_hijo(5000, true, || {
+        let t = unsafe { midlanx_thread_self() };
+        unsafe { raw::exit_group(!t.is_null() as i32) }
+    })
 }
 
 struct Out;
@@ -374,6 +388,19 @@ fn esperar(c: &AtomicUsize, n: usize) -> bool {
     false
 }
 
+/// How many pages more than `base` are mapped, once it is less than `max` or after 20 s: a detached thread unmaps its
+/// region after saying that it finished.
+fn paginas_de_mas(base: usize, max: usize) -> usize {
+    for _ in 0..20_000 {
+        let n = statm().0.saturating_sub(base);
+        if n < max {
+            return n;
+        }
+        dormir_ms(1);
+    }
+    statm().0.saturating_sub(base)
+}
+
 static HECHOS: AtomicUsize = AtomicUsize::new(0);
 
 extern "C" fn doble(a: *mut c_void) -> *mut c_void {
@@ -537,8 +564,7 @@ fn threads() {
         }
     }
     let todos = esperar(&HECHOS, N);
-    dormir_ms(100);
-    let crecio = statm().0.saturating_sub(base);
+    let crecio = paginas_de_mas(base, 64);
     check(
         todos && crecio < 64,
         format_args!("{N} threads que nacen soltados, con malloc adentro: {crecio} páginas mapeadas de más"),
@@ -556,8 +582,7 @@ fn threads() {
         }
     }
     let todos = esperar(&HECHOS, N);
-    dormir_ms(100);
-    let crecio = statm().0.saturating_sub(base);
+    let crecio = paginas_de_mas(base, 64);
     check(
         todos && malos == 0 && crecio < 64,
         format_args!("{N} detach en carrera con el fin del thread: {crecio} páginas de más, {malos} errores"),
@@ -678,11 +703,32 @@ fn fork() {
     }
 }
 
+/// A thread that is not the main one forks and ends in the child, where another one joins it.
+fn fork_and_join() {
+    extern "C" fn join_it(t: *mut c_void) -> *mut c_void {
+        let ok = join(t.cast()) == 7;
+        unsafe { raw::exit_group(!ok as i32) }
+    }
+    extern "C" fn forks(_: *mut c_void) -> *mut c_void {
+        en_hijo(5000, true, || {
+            let me = unsafe { midlanx_thread_self() };
+            crear(&NORMAL, join_it, me as usize);
+            unsafe { midlanx_thread_exit(7 as *mut c_void) }
+        }) as usize as *mut c_void
+    }
+    let st = join(crear(&NORMAL, forks, 0)) as i32;
+    check(
+        st == 0,
+        format_args!("the thread that forked can be joined in the child (status {st:#x})"),
+    );
+}
+
 fn main() -> i32 {
     say!("c_abi: las funciones midlanx_* como las usa C, sin libc");
     memoria();
     threads();
     fork();
+    fork_and_join();
     let f = FAILS.load(Relaxed);
     if f == 0 {
         say!("c_abi: OK");

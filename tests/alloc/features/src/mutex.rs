@@ -1,6 +1,6 @@
 use crate::{check, say};
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 use midland_uapi::consts::{EBUSY, EPERM};
 use midlanx_core::c_abi::*;
 use midlanx_core::errno;
@@ -10,29 +10,26 @@ use midlanx_core::thread;
 const THREADS: usize = 8;
 const TURNS: u64 = 50_000;
 
-struct Counter(UnsafeCell<u64>);
-unsafe impl Send for Counter {}
-unsafe impl Sync for Counter {}
+struct Counter(AtomicU64);
 impl Counter {
-    /// Not atomic on purpose: two threads at once lose counts. Giving up the CPU in the middle makes sure of it, even
-    /// with a single one.
-    fn add(&self) {
-        let p = self.0.get();
-        let n = unsafe { p.read_volatile() };
-        if n.is_multiple_of(64) {
-            let _ = midland_uapi::owned::sched_yield();
-        }
-        unsafe { p.write_volatile(n + 1) };
+    /// In two steps on purpose: two threads at once lose counts.
+    fn add(&self, between: impl FnOnce(u64)) {
+        let n = self.0.load(Relaxed);
+        between(n);
+        self.0.store(n + 1, Relaxed);
     }
     fn get(&self) -> u64 {
-        unsafe { self.0.get().read_volatile() }
+        self.0.load(Relaxed)
     }
 }
 
-static M: RecursiveMutex<Counter> = RecursiveMutex::new(Counter(UnsafeCell::new(0)));
-static LOOSE: Counter = Counter(UnsafeCell::new(0));
+static M: RecursiveMutex<Counter> = RecursiveMutex::new(Counter(AtomicU64::new(0)));
+static LOOSE: Counter = Counter(AtomicU64::new(0));
 static RAW: RawRecursiveMutex = RawRecursiveMutex::new();
 
+fn give_up_the_cpu() {
+    let _ = midland_uapi::owned::sched_yield();
+}
 fn all_threads(f: fn()) {
     let v: Vec<_> = (0..THREADS).map(|_| thread::spawn(f).unwrap()).collect();
     for t in v {
@@ -53,13 +50,28 @@ pub fn all() {
             let c = M.try_lock().unwrap();
             drop(a);
             drop(b);
-            c.add(); // still one left
+            // Still one left.
+            c.add(|n| {
+                if n.is_multiple_of(64) {
+                    give_up_the_cpu();
+                }
+            });
         }
     });
     let total = THREADS as u64 * TURNS;
     let n = M.lock().get();
     check(n == total, "8 threads taking it three times each: no count is lost");
-    all_threads(|| (0..TURNS).for_each(|_| LOOSE.add()));
+    // All of them read before any of them writes: at least that turn counts once.
+    all_threads(|| {
+        static READ: AtomicUsize = AtomicUsize::new(0);
+        LOOSE.add(|_| {
+            READ.fetch_add(1, SeqCst);
+            while READ.load(SeqCst) < THREADS {
+                give_up_the_cpu();
+            }
+        });
+        (1..TURNS).for_each(|_| LOOSE.add(|_| {}));
+    });
     check(LOOSE.get() < total, "control: without the mutex, counts are lost");
 
     let g = M.lock();

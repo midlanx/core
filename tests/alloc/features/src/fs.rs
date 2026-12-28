@@ -253,6 +253,21 @@ fn trees(dir: &CStr) {
         ),
         "walk, follow: enters through the links, stops at cycles, and sees the broken one",
     );
+    let itself = join(dir, "itself");
+    symlink(c"itself", &itself);
+    let mut w = Walk::new(
+        &itself,
+        Options {
+            follow: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let e = w.advance().unwrap().unwrap();
+    check(
+        e.kind == StatFailed && e.error == Some(errno(ELOOP)),
+        "walk, follow: a link to itself is not a broken one, and says why",
+    );
     let to_sub = join(&t, "to_sub");
     let n = count(
         &to_sub,

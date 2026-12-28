@@ -667,6 +667,9 @@ extern "C" fn raw_entry(r: *mut u8) -> ! {
 
 /// El [`RawThread`] actual, o nulo si a este thread no lo creó [`spawn_raw`].
 pub fn current_raw_thread() -> *mut RawThread {
+    if !fs_ready() {
+        return core::ptr::null_mut();
+    }
     let t = current();
     unsafe {
         if (*t).magic == TCB_MAGIC {
@@ -748,10 +751,17 @@ pub unsafe fn info_raw(r: *const RawThread) -> RawInfo {
 
 /// En el hijo de un `fork`: el thread es otro para el kernel, y su Tcb tiene el tid del padre.
 pub fn fork_child() {
+    // Not in midland-uapi.
+    const SET_TID_ADDRESS: usize = 218;
+    if !fs_ready() {
+        return;
+    }
     let t = current();
     unsafe {
         if (*t).magic == TCB_MAGIC {
             (*t).tid.store(raw::gettid() as u32, Ordering::Relaxed);
+            // The kernel forgets the address on fork, and a join waits for it to be cleared.
+            midland_uapi::arch::syscall1(SET_TID_ADDRESS, (*t).tid.as_ptr() as usize);
         }
     }
 }
