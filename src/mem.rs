@@ -3,7 +3,7 @@
 //! Es la memoria de Midland sin la libc (RFC 0001 §10): pilas y TLS de los threads, y lo que use
 //! un asignador propio. Nada de `malloc`.
 
-use crate::{check, errno, Result};
+use crate::{Result, check, errno};
 use midland_uapi::consts::{EINVAL, MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
 use midland_uapi::raw;
 
@@ -28,8 +28,14 @@ impl Mapping {
         }
         let len = len.div_ceil(PAGE) * PAGE;
         let r = check(unsafe {
-            raw::mmap(0, len as u64, (PROT_READ | PROT_WRITE) as u64,
-                      (MAP_PRIVATE | MAP_ANONYMOUS | extra_flags) as u64, u64::MAX, 0)
+            raw::mmap(
+                0,
+                len as u64,
+                (PROT_READ | PROT_WRITE) as u64,
+                (MAP_PRIVATE | MAP_ANONYMOUS | extra_flags) as u64,
+                u64::MAX,
+                0,
+            )
         })?;
         Ok(Mapping { ptr: r as *mut u8, len })
     }
@@ -37,7 +43,7 @@ impl Mapping {
     /// Cambia la protección de `[offset, offset + len)` (por ejemplo `PROT_NONE` para una página de
     /// guarda). Los dos tienen que ser múltiplos de página.
     pub fn protect(&self, offset: usize, len: usize, prot: u32) -> Result<()> {
-        if offset % PAGE != 0 || len % PAGE != 0 || offset + len > self.len {
+        if !offset.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) || offset + len > self.len {
             return Err(errno(EINVAL));
         }
         check(unsafe { raw::mprotect(self.ptr.add(offset) as u64, len as u64, prot as u64) })?;
@@ -48,6 +54,7 @@ impl Mapping {
         self.ptr
     }
 
+    #[allow(clippy::len_without_is_empty)] // no hay mapeos vacíos: el kernel rechaza un mmap de 0 bytes
     pub fn len(&self) -> usize {
         self.len
     }

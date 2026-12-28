@@ -8,14 +8,14 @@
 extern crate midlanx_core;
 
 use core::fmt::Write;
-use midlanx_core::dma_buf::{Access, DmaBuf};
-use midlanx_core::epoll::{Epoll, Event};
-use midlanx_core::sync_file::{Status, SyncFile};
-use midlanx_core::{errno, Errno, OwnedFd};
 use midland_uapi::consts::*;
 use midland_uapi::ioctl::UDMABUF_CREATE;
 use midland_uapi::types::udmabuf_create;
 use midland_uapi::{owned, raw};
+use midlanx_core::dma_buf::{Access, DmaBuf};
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::sync_file::{Status, SyncFile};
+use midlanx_core::{Errno, OwnedFd, errno};
 
 const SIZE: u64 = 64 * 1024;
 
@@ -110,7 +110,12 @@ fn udmabuf(size: u64) -> core::result::Result<DmaBuf, Option<Errno>> {
     // udmabuf exige F_SEAL_SHRINK: que nadie achique la memoria debajo del dma-buf (udmabuf.c).
     midland_uapi::fd::check(unsafe { raw::fcntl(mem.as_raw() as u32, F_ADD_SEALS, F_SEAL_SHRINK as u64) })
         .map_err(Some)?;
-    let c = udmabuf_create { memfd: mem.as_raw() as u32, flags: UDMABUF_FLAGS_CLOEXEC, offset: 0, size };
+    let c = udmabuf_create {
+        memfd: mem.as_raw() as u32,
+        flags: UDMABUF_FLAGS_CLOEXEC,
+        offset: 0,
+        size,
+    };
     let fd = midland_uapi::fd::check(unsafe { raw::ioctl(dev.as_raw() as u32, UDMABUF_CREATE, &c as *const _ as u64) })
         .map_err(Some)?;
     // SAFETY: UDMABUF_CREATE devuelve un fd nuevo (dma_buf_fd).
@@ -134,23 +139,55 @@ fn part_a() -> i32 {
     outln!("udmabuf de {} KiB: fd {}", SIZE / 1024, buf.as_fd().as_raw());
 
     // Sin fences: el kernel da un sync_file ya señalado (dma_buf_export_sync_file).
-    let r = tri!(buf.export_sync_file(Access::Read), "DMA_BUF_IOCTL_EXPORT_SYNC_FILE (read)");
-    let w = tri!(buf.export_sync_file(Access::Write), "DMA_BUF_IOCTL_EXPORT_SYNC_FILE (write)");
+    let r = tri!(
+        buf.export_sync_file(Access::Read),
+        "DMA_BUF_IOCTL_EXPORT_SYNC_FILE (read)"
+    );
+    let w = tri!(
+        buf.export_sync_file(Access::Write),
+        "DMA_BUF_IOCTL_EXPORT_SYNC_FILE (write)"
+    );
     let ri = tri!(r.info(), "SYNC_IOC_FILE_INFO");
-    require!(ri.status == Status::Signaled, "sync_file de un buffer sin fences: {:?}, esperaba Signaled", ri.status);
-    outln!("export_sync_file: status {:?}, {} fence(s), nombre \"{}\"", ri.status, ri.num_fences, s(&ri.name));
+    require!(
+        ri.status == Status::Signaled,
+        "sync_file de un buffer sin fences: {:?}, esperaba Signaled",
+        ri.status
+    );
+    outln!(
+        "export_sync_file: status {:?}, {} fence(s), nombre \"{}\"",
+        ri.status,
+        ri.num_fences,
+        s(&ri.name)
+    );
 
     let m = tri!(r.merge(&w, b"midland-merge"), "SYNC_IOC_MERGE");
     let mi = tri!(m.info(), "SYNC_IOC_FILE_INFO del merge");
     require!(mi.status == Status::Signaled, "merge de dos señalados: {:?}", mi.status);
     require!(s(&mi.name) == "midland-merge", "nombre del merge: \"{}\"", s(&mi.name));
-    outln!("merge: status {:?}, {} fence(s), nombre \"{}\"", mi.status, mi.num_fences, s(&mi.name));
+    outln!(
+        "merge: status {:?}, {} fence(s), nombre \"{}\"",
+        mi.status,
+        mi.num_fences,
+        s(&mi.name)
+    );
 
     // import: agrega las fences del sync_file a las implícitas del buffer; el sync_file se presta.
-    tri!(buf.import_sync_file(&m, Access::Write), "DMA_BUF_IOCTL_IMPORT_SYNC_FILE");
-    let after = tri!(buf.export_sync_file(Access::Write), "EXPORT_SYNC_FILE después del import");
-    require!(tri!(after.is_signaled(), "info") , "después de importar una fence señalada, el buffer no está señalado");
-    require!(fd_open(m.as_fd().as_raw()), "import_sync_file cerró el sync_file prestado");
+    tri!(
+        buf.import_sync_file(&m, Access::Write),
+        "DMA_BUF_IOCTL_IMPORT_SYNC_FILE"
+    );
+    let after = tri!(
+        buf.export_sync_file(Access::Write),
+        "EXPORT_SYNC_FILE después del import"
+    );
+    require!(
+        tri!(after.is_signaled(), "info"),
+        "después de importar una fence señalada, el buffer no está señalado"
+    );
+    require!(
+        fd_open(m.as_fd().as_raw()),
+        "import_sync_file cerró el sync_file prestado"
+    );
     outln!("import_sync_file: ok; el sync_file prestado sigue abierto");
 
     // epoll: un sync_file señalado está listo para leer (sync_file_poll).
@@ -158,7 +195,10 @@ fn part_a() -> i32 {
     tri!(ep.add(after.as_fd(), EPOLLIN, 7), "epoll_ctl(sync_file)");
     let mut ev = [Event { events: 0, data: 0 }; 1];
     let n = tri!(ep.wait(&mut ev, 0), "epoll_wait");
-    require!(n == 1 && ev[0].data == 7 && ev[0].events & EPOLLIN != 0, "epoll no ve listo el sync_file señalado");
+    require!(
+        n == 1 && ev[0].data == 7 && ev[0].events & EPOLLIN != 0,
+        "epoll no ve listo el sync_file señalado"
+    );
     outln!("epoll: el sync_file señalado está listo (EPOLLIN)");
 
     // Un fd que no es sync_file: info falla con el error del kernel, no con un valor inventado.
@@ -177,7 +217,10 @@ fn part_a() -> i32 {
     require!(!fd_open(nm) && fd_open(nr), "soltar el merge no cerró sólo su fd");
     drop(r);
     drop(buf);
-    require!(!fd_open(nr) && !fd_open(nb), "soltar el DmaBuf o el SyncFile no cerró su fd");
+    require!(
+        !fd_open(nr) && !fd_open(nb),
+        "soltar el DmaBuf o el SyncFile no cerró su fd"
+    );
     outln!("Drop: cada tipo cierra su fd y sólo el suyo");
     outln!("A: OK");
     0

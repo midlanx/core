@@ -5,7 +5,7 @@
 //! puede esperar o consultar: no se le agregan fences. Se vigila con `epoll` (`EPOLLIN` cuando
 //! todas sus fences terminaron) y se cierra al soltarlo.
 
-use crate::{check, errno, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check, errno};
 use midland_uapi::consts::EINVAL;
 use midland_uapi::ioctl::{SYNC_IOC_FILE_INFO, SYNC_IOC_MERGE};
 use midland_uapi::raw;
@@ -44,17 +44,32 @@ impl SyncFile {
     }
 
     pub fn info(&self) -> Result<Info> {
-        let mut i = sync_file_info { name: [0; 32], status: 0, flags: 0, num_fences: 0, pad: 0, sync_fence_info: 0 };
+        let mut i = sync_file_info {
+            name: [0; 32],
+            status: 0,
+            flags: 0,
+            num_fences: 0,
+            pad: 0,
+            sync_fence_info: 0,
+        };
         // num_fences = 0 y sin arreglo: el kernel sólo cuenta (sync_file.c, sync_file_ioctl_fence_info).
         check(unsafe {
-            raw::ioctl(self.fd.as_raw() as u32, SYNC_IOC_FILE_INFO, &mut i as *mut sync_file_info as u64)
+            raw::ioctl(
+                self.fd.as_raw() as u32,
+                SYNC_IOC_FILE_INFO,
+                &mut i as *mut sync_file_info as u64,
+            )
         })?;
         let status = match i.status {
             0 => Status::Active,
             1 => Status::Signaled,
             e => Status::Error(e),
         };
-        Ok(Info { status, num_fences: i.num_fences, name: i.name })
+        Ok(Info {
+            status,
+            num_fences: i.num_fences,
+            name: i.name,
+        })
     }
 
     pub fn is_signaled(&self) -> Result<bool> {
@@ -64,16 +79,28 @@ impl SyncFile {
     /// Un `sync_file` nuevo que termina cuando terminan los dos (`SYNC_IOC_MERGE`). Los dos se
     /// prestan: siguen siendo de quien los tenía.
     pub fn merge(&self, other: &SyncFile, name: &[u8]) -> Result<SyncFile> {
-        let mut m = sync_merge_data { name: [0; 32], fd2: other.fd.as_raw(), fence: -1, flags: 0, pad: 0 };
+        let mut m = sync_merge_data {
+            name: [0; 32],
+            fd2: other.fd.as_raw(),
+            fence: -1,
+            flags: 0,
+            pad: 0,
+        };
         if name.len() >= m.name.len() {
             return Err(errno(EINVAL));
         }
         m.name[..name.len()].copy_from_slice(name);
         check(unsafe {
-            raw::ioctl(self.fd.as_raw() as u32, SYNC_IOC_MERGE, &mut m as *mut sync_merge_data as u64)
+            raw::ioctl(
+                self.fd.as_raw() as u32,
+                SYNC_IOC_MERGE,
+                &mut m as *mut sync_merge_data as u64,
+            )
         })?;
         // SAFETY: el kernel acaba de crear `fence` para nosotros (fd_install en sync_file_merge).
-        Ok(SyncFile { fd: unsafe { OwnedFd::from_raw(m.fence) } })
+        Ok(SyncFile {
+            fd: unsafe { OwnedFd::from_raw(m.fence) },
+        })
     }
 
     pub fn as_fd(&self) -> BorrowedFd<'_> {

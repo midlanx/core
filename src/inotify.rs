@@ -1,6 +1,6 @@
 //! `Inotify`: dueño de un fd de inotify. Lo usa la espera de dispositivos de input.
 
-use crate::{check, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check};
 use core::ffi::CStr;
 use midland_uapi::consts::{EAGAIN, EINTR, IN_CLOEXEC, IN_NONBLOCK};
 use midland_uapi::{owned, raw};
@@ -12,7 +12,9 @@ pub struct Inotify {
 impl Inotify {
     /// No bloqueante y close-on-exec.
     pub fn new() -> Result<Inotify> {
-        Ok(Inotify { fd: owned::inotify_init1((IN_NONBLOCK | IN_CLOEXEC) as i32)? })
+        Ok(Inotify {
+            fd: owned::inotify_init1((IN_NONBLOCK | IN_CLOEXEC) as i32)?,
+        })
     }
 
     /// Vigila `path` con `mask` (`IN_CREATE | IN_ATTRIB`…). Devuelve el descriptor del watch.

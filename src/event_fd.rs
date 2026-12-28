@@ -4,7 +4,7 @@
 //! bucle de la app lo ve listo en su `epoll` y lo lee (lo pone en 0). Varias señales antes de leer
 //! se juntan en una sola lectura: eso es lo que se quiere de un ritmo.
 
-use crate::{check, errno, BorrowedFd, OwnedFd, Result};
+use crate::{BorrowedFd, OwnedFd, Result, check, errno};
 use midland_uapi::consts::{EAGAIN, EFD_CLOEXEC, EFD_NONBLOCK, EIO};
 use midland_uapi::{owned, raw};
 
@@ -15,7 +15,9 @@ pub struct EventFd {
 impl EventFd {
     /// Un eventfd en 0, no bloqueante y close-on-exec: se espera con `epoll`, nunca con `read`.
     pub fn new() -> Result<EventFd> {
-        Ok(EventFd { fd: owned::eventfd2(0, (EFD_CLOEXEC | EFD_NONBLOCK) as i32)? })
+        Ok(EventFd {
+            fd: owned::eventfd2(0, (EFD_CLOEXEC | EFD_NONBLOCK) as i32)?,
+        })
     }
 
     /// Suma `n` al contador (`write` de 8 bytes). Despierta a quien lo vigile.

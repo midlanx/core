@@ -30,7 +30,10 @@ pub fn thread_cpu_ns() -> u64 {
 
 /// Duerme `ms` milisegundos (reintenta si una señal lo despierta antes).
 pub fn sleep_ms(ms: u64) {
-    let mut req = __kernel_timespec { tv_sec: (ms / 1000) as i64, tv_nsec: ((ms % 1000) * 1_000_000) as i64 };
+    let mut req = __kernel_timespec {
+        tv_sec: (ms / 1000) as i64,
+        tv_nsec: ((ms % 1000) * 1_000_000) as i64,
+    };
     loop {
         let mut rem = __kernel_timespec { tv_sec: 0, tv_nsec: 0 };
         let r = unsafe { raw::clock_nanosleep(CLOCK_MONOTONIC as i32, 0, &req, &mut rem) };

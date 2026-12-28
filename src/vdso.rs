@@ -20,12 +20,12 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use midland_uapi::consts::{
-    AT_FDCWD, AT_NULL, AT_SYSINFO_EHDR, DT_GNU_HASH, DT_HASH, DT_NULL, DT_STRTAB, DT_SYMTAB, DT_VERDEF,
-    DT_VERSYM, EI_CLASS, EINTR, ELFCLASS64, ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, O_CLOEXEC, O_RDONLY,
-    PT_DYNAMIC, PT_LOAD, STB_GLOBAL, STB_WEAK, STT_FUNC, VER_FLG_BASE,
+    AT_FDCWD, AT_NULL, AT_SYSINFO_EHDR, DT_GNU_HASH, DT_HASH, DT_NULL, DT_STRTAB, DT_SYMTAB, DT_VERDEF, DT_VERSYM,
+    EI_CLASS, EINTR, ELFCLASS64, ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, O_CLOEXEC, O_RDONLY, PT_DYNAMIC, PT_LOAD,
+    STB_GLOBAL, STB_WEAK, STT_FUNC, VER_FLG_BASE,
 };
 use midland_uapi::types::{
-    Elf64_Dyn, Elf64_Verdaux, Elf64_Verdef, __kernel_timespec, elf64_hdr, elf64_phdr, elf64_sym,
+    __kernel_timespec, Elf64_Dyn, Elf64_Verdaux, Elf64_Verdef, elf64_hdr, elf64_phdr, elf64_sym,
 };
 use midland_uapi::{owned, raw};
 
@@ -107,7 +107,11 @@ fn sysinfo_ehdr() -> Option<usize> {
     loop {
         // SAFETY: se escribe dentro de `buf`, desde `len` hasta `cap`.
         let n = unsafe {
-            raw::read(fd.as_raw() as u32, (buf.as_mut_ptr() as *mut u8).add(len), (cap - len) as u64)
+            raw::read(
+                fd.as_raw() as u32,
+                (buf.as_mut_ptr() as *mut u8).add(len),
+                (cap - len) as u64,
+            )
         };
         if n == -(EINTR as isize) {
             continue;
@@ -122,7 +126,9 @@ fn sysinfo_ehdr() -> Option<usize> {
         len += n as usize;
     }
     buf[..len / 8]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take_while(|p| p[0] != AT_NULL as u64)
         .find(|p| p[0] == AT_SYSINFO_EHDR as u64)
         .map(|p| p[1] as usize)
@@ -145,7 +151,8 @@ fn elf_hash(name: &[u8]) -> u32 {
 
 /// El hash de GNU (`DT_GNU_HASH`): djb2.
 fn gnu_hash(name: &[u8]) -> u32 {
-    name.iter().fold(5381u32, |h, &c| h.wrapping_mul(33).wrapping_add(c as u32))
+    name.iter()
+        .fold(5381u32, |h, &c| h.wrapping_mul(33).wrapping_add(c as u32))
 }
 
 /// La cadena terminada en 0 que empieza en `p`, ¿es exactamente `want`?
@@ -219,10 +226,10 @@ unsafe fn lookup(base: usize, version: &[u8], name: &[u8]) -> Option<usize> {
             }
             loop {
                 let h2 = *chain.add((i - symoffset) as usize);
-                if (h1 | 1) == (h2 | 1) {
-                    if let Some(a) = check(i) {
-                        return Some(a);
-                    }
+                if (h1 | 1) == (h2 | 1)
+                    && let Some(a) = check(i)
+                {
+                    return Some(a);
                 }
                 if h2 & 1 != 0 {
                     return None; // fin de la cadena
@@ -267,7 +274,9 @@ unsafe fn parse(base: usize) -> Option<Image> {
         core::slice::from_raw_parts((base + hdr.e_phoff as usize) as *const elf64_phdr, hdr.e_phnum as usize)
     };
     let load = phdrs.iter().find(|p| p.p_type == PT_LOAD)?;
-    let load_offset = base.wrapping_add(load.p_offset as usize).wrapping_sub(load.p_vaddr as usize);
+    let load_offset = base
+        .wrapping_add(load.p_offset as usize)
+        .wrapping_sub(load.p_vaddr as usize);
     let dynamic = phdrs.iter().find(|p| p.p_type == PT_DYNAMIC)?;
     let mut dyn_ = (base + dynamic.p_offset as usize) as *const Elf64_Dyn;
     let mut img = Image {

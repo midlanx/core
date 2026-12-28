@@ -1,6 +1,6 @@
 //! Leer un directorio con `getdents64`, sin libc y sin heap.
 
-use crate::{check, Result};
+use crate::{Result, check};
 use core::ffi::CStr;
 use midland_uapi::consts::{AT_FDCWD, O_CLOEXEC, O_DIRECTORY, O_RDONLY};
 use midland_uapi::types::linux_dirent64;
@@ -14,9 +14,7 @@ pub fn for_each(path: &CStr, mut f: impl FnMut(&[u8]) -> bool) -> Result<()> {
     struct Buf([u8; 4096]);
     let mut buf = Buf([0; 4096]);
     loop {
-        let n = check(unsafe {
-            raw::getdents64(fd.as_raw() as u32, buf.0.as_mut_ptr().cast(), buf.0.len() as u32)
-        })?;
+        let n = check(unsafe { raw::getdents64(fd.as_raw() as u32, buf.0.as_mut_ptr().cast(), buf.0.len() as u32) })?;
         if n == 0 {
             return Ok(());
         }

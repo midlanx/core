@@ -1,0 +1,21 @@
+[package]
+name = "malloc-logica"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Herramienta del host: prueba con Miri y loom la lógica pura del malloc de Midland (la cola MPSC y las corridas de la arena), que se compila desde src/alloc de midlanx-core. No entra en ningún binario de Midland"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = ["logica"]
+logica = []
+
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+
+[workspace]

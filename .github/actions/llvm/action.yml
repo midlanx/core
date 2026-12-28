@@ -1,0 +1,23 @@
+name: llvm
+description: LLVM 23 de apt.llvm.org (lld, el linker del target propio, y lo que se pida en extra)
+inputs:
+  extra:
+    description: paquetes de Debian adicionales
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        EXTRA: ${{ inputs.extra }}
+      run: |
+        apt-get update -qq >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null
+        curl -fsSL --retry 3 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/apt.llvm.org.asc
+        echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" \
+          > /etc/apt/sources.list.d/llvm-23.list
+        apt-get update -qq >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends lld-23 $EXTRA >/dev/null
+        echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+        /usr/lib/llvm-23/bin/ld.lld --version

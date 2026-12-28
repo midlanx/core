@@ -8,5 +8,5 @@
 pub mod decode;
 mod device;
 
-pub use decode::{classify, Caps, Decoder, InputState, Key, Kinds};
-pub use device::{scan, wait, Grab, GrabError, InputDevice, ScanStats};
+pub use decode::{Caps, Decoder, InputState, Key, Kinds, classify};
+pub use device::{Grab, GrabError, InputDevice, ScanStats, scan, wait};

@@ -6,9 +6,10 @@
 //! manda al código de abort antes de que confirme. Así un contador por CPU se incrementa con un
 //! `add` sin `lock`.
 
-use crate::{check, Result};
+use crate::{Result, check, errno};
 use core::arch::asm;
-use midland_uapi::raw;
+use midland_uapi::consts::ENOSYS;
+use midland_uapi::disponible::Rseq;
 
 /// La firma que precede al código de abort (la de los selftests del kernel y glibc en x86).
 pub const RSEQ_SIG: u32 = 0x5305_3053;
@@ -34,7 +35,15 @@ const _: () = assert!(core::mem::offset_of!(midland_uapi::types::rseq, rseq_cs) 
 impl RseqArea {
     pub(crate) const fn new() -> RseqArea {
         // cpu_id = RSEQ_CPU_ID_UNINITIALIZED (-1) hasta que el kernel lo llene.
-        RseqArea { cpu_id_start: 0, cpu_id: u32::MAX, rseq_cs: 0, flags: 0, node_id: 0, mm_cid: 0, _pad: 0 }
+        RseqArea {
+            cpu_id_start: 0,
+            cpu_id: u32::MAX,
+            rseq_cs: 0,
+            flags: 0,
+            node_id: 0,
+            mm_cid: 0,
+            _pad: 0,
+        }
     }
 }
 
@@ -43,10 +52,27 @@ fn area() -> *mut RseqArea {
 }
 
 /// Registra el área de rseq del thread actual. Una vez por thread, después de que `%fs` esté
-/// puesto. El kernel la deja de usar sola cuando el thread termina.
+/// puesto. El kernel la deja de usar sola cuando el thread termina. `ENOSYS` si el kernel no tiene rseq (< 4.18).
 pub fn register() -> Result<()> {
-    check(unsafe { raw::rseq(area() as *mut midland_uapi::types::rseq, ORIG_RSEQ_SIZE, 0, RSEQ_SIG) })?;
+    let rseq = Rseq::sondear().ok_or(errno(ENOSYS))?;
+    check(unsafe { rseq.rseq(area() as *mut midland_uapi::types::rseq, ORIG_RSEQ_SIZE, 0, RSEQ_SIG) })?;
     Ok(())
+}
+
+/// Le saca al kernel el área de este thread, si la registró. Ver [`crate::alloc::rseq::unregister`].
+pub(crate) fn unregister() {
+    if cpu_id() != u32::MAX
+        && let Some(rseq) = Rseq::sondear()
+    {
+        unsafe {
+            rseq.rseq(
+                area() as *mut midland_uapi::types::rseq,
+                ORIG_RSEQ_SIZE,
+                midland_uapi::consts::RSEQ_FLAG_UNREGISTER as i32,
+                RSEQ_SIG,
+            )
+        };
+    }
 }
 
 /// La CPU actual según el área de rseq (sin syscall). `u32::MAX` si no está registrada.
@@ -57,8 +83,11 @@ pub fn cpu_id() -> u32 {
 
 /// Suma `v` al contador de la CPU actual: `base + cpu * 64` (una línea de cache por CPU), con un
 /// `add` sin `lock` como confirmación dentro de una sección de rseq. Devuelve la CPU y si hubo
-/// abort (en ese caso no sumó nada y quien llama reintenta). El área tiene que estar registrada
-/// y `base` tener lugar para todas las CPU.
+/// abort (en ese caso no sumó nada y quien llama reintenta).
+///
+/// # Safety
+/// El área del thread tiene que estar registrada ([`register`]) y `base` apuntar a 64 bytes escribibles por cada CPU
+/// posible.
 #[inline]
 pub unsafe fn percpu_add(base: *mut u64, v: u64) -> (u32, bool) {
     let rs = area();

@@ -36,6 +36,12 @@ pub struct Meta {
     _pad: [u32; 2],
 }
 
+impl Default for Meta {
+    fn default() -> Meta {
+        Meta::new()
+    }
+}
+
 impl Meta {
     pub const fn new() -> Meta {
         Meta {
@@ -64,7 +70,12 @@ fn bin_of(len: usize) -> usize {
 impl Runs {
     /// `limit`: cuántos spans tiene la arena.
     pub const fn new(limit: usize) -> Runs {
-        Runs { bins: [const { AtomicU32::new(NONE) }; NBINS], mask: AtomicU64::new(0), bump: AtomicUsize::new(0), limit }
+        Runs {
+            bins: [const { AtomicU32::new(NONE) }; NBINS],
+            mask: AtomicU64::new(0),
+            bump: AtomicUsize::new(0),
+            limit,
+        }
     }
 
     /// Hasta dónde se usó la arena alguna vez, en spans.
@@ -77,7 +88,8 @@ impl Runs {
         let e = s + len - 1;
         m[s].count.store(len as u32, Relaxed);
         m[e].count.store(len as u32, Relaxed);
-        m[s].tag.store(if len == 1 { TAG_START | TAG_END } else { TAG_START }, Relaxed);
+        m[s].tag
+            .store(if len == 1 { TAG_START | TAG_END } else { TAG_START }, Relaxed);
         if len > 1 {
             m[e].tag.store(TAG_END, Relaxed);
         }
@@ -99,7 +111,11 @@ impl Runs {
         let len = m[s].count.load(Relaxed) as usize;
         let b = bin_of(len);
         let (prev, next) = (m[s].prev.load(Relaxed), m[s].next.load(Relaxed));
-        if prev == NONE { self.bins[b].store(next, Relaxed) } else { m[prev as usize].next.store(next, Relaxed) }
+        if prev == NONE {
+            self.bins[b].store(next, Relaxed)
+        } else {
+            m[prev as usize].next.store(next, Relaxed)
+        }
         if next != NONE {
             m[next as usize].prev.store(prev, Relaxed);
         }

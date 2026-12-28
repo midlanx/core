@@ -4,18 +4,13 @@
 //! `#[global_allocator]` y el `#[panic_handler]`, que son únicos por programa. Una librería que usa
 //! este crate no prende `rt`.
 //!
-//! **El allocator es el malloc de Midland** ([`crate::alloc`], RFC 0004 §0 y §6): la instancia de Midland,
-//! con su propia memoria, aparte del heap de la libc (Scudo, por ahora). El código de Rust ya no pasa por
-//! la libc para pedir memoria (RFC 0001 §10, "mundos separados"). Una memoria que pide Rust no la puede
-//! liberar C, ni al revés: el malloc de Midland lo detecta en el `dealloc` y aborta con un mensaje.
+//! **El allocator es el malloc de Midland** ([`crate::alloc`]), el único heap del proceso: el `malloc` de la libc
+//! de Midland también es éste, por [`crate::c_abi`]. Una memoria que pide Rust la puede liberar C, y al revés.
 //!
-//! Lo que le pide todavía a la libc de MidlandUI (LLVM libc + libmidland-c): `write` y `abort`.
+//! No le pide nada a la libc: escribir y abortar van directo al kernel. La libc se monta sobre este crate, así que
+//! pedirle algo a ella sería un círculo.
 use core::fmt::Write;
-
-unsafe extern "C" {
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-    fn abort() -> !;
-}
+use midland_uapi::raw;
 
 #[global_allocator]
 static ALLOC: crate::alloc::MidlandAlloc = crate::alloc::MidlandAlloc;
@@ -27,7 +22,7 @@ impl Write for Stderr {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         let mut b = s.as_bytes();
         while !b.is_empty() {
-            let n = unsafe { write(2, b.as_ptr(), b.len()) };
+            let n = unsafe { raw::write(2, b.as_ptr(), b.len() as u64) };
             if n <= 0 {
                 return Err(core::fmt::Error);
             }
@@ -37,9 +32,9 @@ impl Write for Stderr {
     }
 }
 
-/// Fallar ruidoso (regla 5): el mensaje a stderr y `abort`, que el kernel convierte en SIGABRT.
+/// Fallar ruidoso (regla 5): el mensaje a stderr y SIGABRT.
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = writeln!(Stderr, "PANIC (rust): {info}");
-    unsafe { abort() }
+    crate::abort()
 }

@@ -1,0 +1,5 @@
+# Se suma al .cargo/config.toml de la raíz (el target propio y build-std). Estas pruebas son binarios sin libc:
+# memcpy, memset y memcmp los pone compiler_builtins. Las de la raíz no lo llevan: se enlazan con la libc de Midland,
+# que ya los define.
+[unstable]
+build-std-features = ["compiler-builtins-mem"]

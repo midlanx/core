@@ -16,7 +16,7 @@
 //! registrar (el hilo ya tiene otra área de rseq), el hilo usa la ranura de respaldo, con lock.
 
 use core::arch::asm;
-use midland_uapi::raw;
+use midland_uapi::disponible::Rseq;
 use midland_uapi::types::rseq;
 
 /// Cuántas ranuras de rseq: `mm_cid` va de 0 a `max_cids - 1`, y `max_cids ≤ CPUs posibles` (core.c).
@@ -82,10 +82,31 @@ pub fn register() -> bool {
             1 => true,
             2 => false,
             _ => {
-                let r = raw::rseq(area(), core::mem::size_of::<rseq>() as u32, 0, RSEQ_SIG);
-                (*a).reg = if r == 0 { 1 } else { 2 };
-                r == 0
+                // Una vez por hilo: la prueba cuesta una syscall más acá, nunca en el camino rápido.
+                let ok = Rseq::sondear()
+                    .is_some_and(|s| s.rseq(area(), core::mem::size_of::<rseq>() as u32, 0, RSEQ_SIG) == 0);
+                (*a).reg = if ok { 1 } else { 2 };
+                ok
             }
+        }
+    }
+}
+
+/// Le saca al kernel el área de este hilo. Es lo último que hace con el malloc un hilo que va a desmapear su propio
+/// TLS: el kernel escribe en el área cada vez que lo vuelve a correr, y ahí ya no habría memoria.
+pub(crate) fn unregister() {
+    unsafe {
+        let a = area_ptr();
+        if (*a).reg == 1
+            && let Some(s) = Rseq::sondear()
+        {
+            s.rseq(
+                area(),
+                core::mem::size_of::<rseq>() as u32,
+                midland_uapi::consts::RSEQ_FLAG_UNREGISTER as i32,
+                RSEQ_SIG,
+            );
+            (*a).reg = 2;
         }
     }
 }

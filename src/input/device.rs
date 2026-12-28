@@ -3,12 +3,12 @@
 use super::decode::{Caps, Decoder, InputState, Kinds};
 use crate::epoll::{Epoll, Event};
 use crate::inotify::Inotify;
-use crate::{check, errno, time, BorrowedFd, Errno, OwnedFd, Result};
+use crate::{BorrowedFd, Errno, OwnedFd, Result, check, errno, time};
 use core::ffi::CStr;
 use core::ops::{Deref, DerefMut};
 use midland_uapi::consts::{
-    AT_FDCWD, CLOCK_MONOTONIC, EACCES, EAGAIN, EINTR, EIO, ENODEV, EPERM, EPOLLIN, EV_KEY, EV_REL,
-    IN_ATTRIB, IN_CREATE, O_CLOEXEC, O_NONBLOCK, O_RDONLY,
+    AT_FDCWD, CLOCK_MONOTONIC, EACCES, EAGAIN, EINTR, EIO, ENODEV, EPERM, EPOLLIN, EV_KEY, EV_REL, IN_ATTRIB,
+    IN_CREATE, O_CLOEXEC, O_NONBLOCK, O_RDONLY,
 };
 use midland_uapi::ioctl::{EVIOCGBIT, EVIOCGID, EVIOCGKEY, EVIOCGNAME, EVIOCGRAB, EVIOCSCLOCKID};
 use midland_uapi::types::{input_event, input_id};
@@ -45,7 +45,12 @@ impl InputDevice {
         let b = fd.borrow();
         let clk: i32 = CLOCK_MONOTONIC as i32;
         ioctl(b, EVIOCSCLOCKID, &clk as *const i32 as usize)?;
-        let mut id = input_id { bustype: 0, vendor: 0, product: 0, version: 0 };
+        let mut id = input_id {
+            bustype: 0,
+            vendor: 0,
+            product: 0,
+            version: 0,
+        };
         ioctl(b, EVIOCGID, &mut id as *mut input_id as usize)?;
         let mut name = [0u8; NAME_MAX];
         ioctl(b, EVIOCGNAME(NAME_MAX as u32 - 1), name.as_mut_ptr() as usize)?;
@@ -119,12 +124,22 @@ impl InputDevice {
     /// el dispositivo se desenchufó: el fd sigue siendo nuestro hasta soltar el `InputDevice`.
     /// Si hubo `SYN_DROPPED`, relee las teclas con `EVIOCGKEY` sola.
     pub fn pump(&mut self, st: &mut InputState) -> Result<usize> {
-        let mut buf = [input_event { __sec: 0, __usec: 0, r#type: 0, code: 0, value: 0 }; 64];
+        let mut buf = [input_event {
+            __sec: 0,
+            __usec: 0,
+            r#type: 0,
+            code: 0,
+            value: 0,
+        }; 64];
         let size = core::mem::size_of::<input_event>();
         let mut total = 0;
         loop {
             let r = unsafe {
-                raw::read(self.fd.as_raw() as u32, buf.as_mut_ptr().cast(), (buf.len() * size) as u64)
+                raw::read(
+                    self.fd.as_raw() as u32,
+                    buf.as_mut_ptr().cast(),
+                    (buf.len() * size) as u64,
+                )
             };
             let n = match check(r) {
                 Ok(0) => break,
@@ -150,7 +165,11 @@ impl InputDevice {
     /// apretadas y encola las que cambiaron mientras se perdían eventos.
     pub fn resync(&mut self, st: &mut InputState) -> Result<()> {
         let mut now = [0u64; super::decode::KEY_LONGS];
-        ioctl(self.fd.borrow(), EVIOCGKEY(core::mem::size_of_val(&now) as u32), now.as_mut_ptr() as usize)?;
+        ioctl(
+            self.fd.borrow(),
+            EVIOCGKEY(core::mem::size_of_val(&now) as u32),
+            now.as_mut_ptr() as usize,
+        )?;
         st.resync_keys(&self.caps.key, &now, time::monotonic_us());
         self.dec.needs_resync = false;
         Ok(())
@@ -238,7 +257,9 @@ pub fn scan(want: Kinds, prefix: Option<&[u8]>, mut take: impl FnMut(InputDevice
         let pre = b"/dev/input/";
         path[..pre.len()].copy_from_slice(pre);
         path[pre.len()..pre.len() + name.len()].copy_from_slice(name);
-        let Ok(path) = CStr::from_bytes_until_nul(&path) else { return true };
+        let Ok(path) = CStr::from_bytes_until_nul(&path) else {
+            return true;
+        };
         st.seen += 1;
         match InputDevice::open(path) {
             Err(e) if e == errno(EACCES) || e == errno(EPERM) => st.denied += 1,
@@ -273,7 +294,11 @@ pub fn wait(
     ino.add_watch(c"/dev/input", IN_CREATE | IN_ATTRIB)?;
     let ep = Epoll::new()?;
     ep.add(ino.as_fd(), EPOLLIN, 0)?;
-    let end = if timeout_ms < 0 { u64::MAX } else { time::monotonic_us() / 1000 + timeout_ms as u64 };
+    let end = if timeout_ms < 0 {
+        u64::MAX
+    } else {
+        time::monotonic_us() / 1000 + timeout_ms as u64
+    };
     loop {
         let st = scan(want, prefix, &mut take)?;
         if st.taken > 0 {

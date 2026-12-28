@@ -15,13 +15,24 @@ path = "src/lib.rs"
 # El runtime del binario final: el malloc de Midland como #[global_allocator] y el #[panic_handler]. Sólo lo
 # prende el binario final, nunca una librería.
 rt = []
+# Las funciones midlanx_* con ABI de C (src/c_abi.rs): el malloc, los threads y fork para la libc de Midland.
+c-abi = []
+# File metadata, extended attributes, timestamps, temporary names and directory trees (src/fs).
+fs = ["midland-uapi/fs"]
+# Users and groups of the system (src/users.rs).
+users = []
+# A mutex its owner can take again (src/recursive_mutex.rs).
+recursive-mutex = []
+# Runs jobs on a pool of threads, now or after a delay, plus a queue that also waits on fds (src/executor.rs).
+executor = []
 # El malloc, variante verificada (RFC 0004 §6, para las pruebas): el free rápido también verifica el free doble.
 verificada = []
 # Para las pruebas del malloc en el host: los constructores de prueba de la lógica pura.
 logica = []
 
 [dependencies]
-midland-uapi = "0.1.0-rc.1"
+# senales: rt_sigprocmask, para el final de un thread soltado (src/thread.rs, unmap_self).
+midland-uapi = { version = "0.1.0-rc.3", features = ["senales"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
@@ -33,7 +44,7 @@ members = [".", "tests/input_decode", "tests/input_uinput", "tests/input_probe",
 exclude = ["tests/alloc"]
 
 [workspace.dependencies]
-midland-uapi = "0.1.0-rc.1"
+midland-uapi = "0.1.0-rc.3"
 midlanx-core = { path = ".", features = ["rt"] }
 
 [profile.dev]

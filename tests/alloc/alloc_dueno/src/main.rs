@@ -36,17 +36,20 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
-use midlanx_core::thread;
-use midlanx_core::time::{monotonic_ns, sleep_ms};
 use midland_uapi::consts::*;
+use midland_uapi::disponible::{Clone3, PkeyAlloc, PkeyMprotect};
 use midland_uapi::raw;
 use midland_uapi::types::*;
+use midlanx_core::thread;
+use midlanx_core::time::{monotonic_ns, sleep_ms};
 
 #[global_allocator]
 static HEAP: alloc::MidlandAlloc = alloc::MidlandAlloc::new();
 
 // ───────────────────────── arranque, salida y pánico, sin libc (como r1_hilos) ─────────────────────────
 
+/// # Safety
+/// La entrada del proceso: sólo la llama el kernel, con la pila de `execve`.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
@@ -160,7 +163,21 @@ impl Llave {
     fn de(k: i32) -> Llave {
         let base = rdpkru();
         let bits = 3u32 << (2 * k as u32);
-        Llave { abierta: base & !bits, cerrada: (base & !bits) | (PKEY_DISABLE_ACCESS << (2 * k as u32)) }
+        Llave {
+            abierta: base & !bits,
+            cerrada: (base & !bits) | (PKEY_DISABLE_ACCESS << (2 * k as u32)),
+        }
+    }
+}
+
+/// Pone `[p, p + len)` bajo la llave `k`, legible y escribible.
+fn poner_llave(p: *mut u8, len: usize, k: i32) {
+    let Some(m) = PkeyMprotect::sondear() else {
+        die(format_args!("el kernel no tiene pkey_mprotect"));
+    };
+    let r = unsafe { m.pkey_mprotect(p as u64, len as u64, (PROT_READ | PROT_WRITE) as u64, k) };
+    if r != 0 {
+        die(format_args!("pkey_mprotect: {r}"));
     }
 }
 
@@ -168,7 +185,14 @@ impl Llave {
 
 fn mapear(len: usize) -> *mut u8 {
     let r = unsafe {
-        raw::mmap(0, len as u64, (PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS) as u64, u64::MAX, 0)
+        raw::mmap(
+            0,
+            len as u64,
+            (PROT_READ | PROT_WRITE) as u64,
+            (MAP_PRIVATE | MAP_ANONYMOUS) as u64,
+            u64::MAX,
+            0,
+        )
     };
     if r < 0 {
         die(format_args!("mmap({len}): {r}"));
@@ -267,7 +291,6 @@ struct Dueno {
     libres: *mut u32, // pila de índices locales
     top: usize,
     detectados: u64,
-    zona: u8,
 }
 unsafe impl Send for Dueno {}
 
@@ -280,16 +303,13 @@ enum Error {
 }
 
 impl Dueno {
-    fn new(id: usize, nb: usize, zona: u8, llave: Option<i32>) -> Dueno {
+    fn new(id: usize, nb: usize, llave: Option<i32>) -> Dueno {
         let bytes_en_uso = nb / 8;
         let bytes_libres = nb * 4;
         let len = (bytes_en_uso + bytes_libres + 4095) & !4095;
         let m = mapear(len);
         if let Some(k) = llave {
-            let r = unsafe { raw::pkey_mprotect(m as u64, len as u64, (PROT_READ | PROT_WRITE) as u64, k) };
-            if r != 0 {
-                die(format_args!("pkey_mprotect: {r}"));
-            }
+            poner_llave(m, len, k);
         }
         let mut d = Dueno {
             id,
@@ -297,7 +317,6 @@ impl Dueno {
             libres: unsafe { m.add(bytes_en_uso) } as *mut u32,
             top: 0,
             detectados: 0,
-            zona,
         };
         // Todos libres. (Con llave, el que llama ya la abrió.)
         for i in 0..nb {
@@ -327,7 +346,9 @@ impl Dueno {
             let w = unsafe { &mut *self.en_uso.add(l as usize / 64) };
             let b = 1u64 << (l % 64);
             if *w & b != 0 {
-                die(format_args!("el estado del allocator está corrupto: el bloque {l} libre figura en uso"));
+                die(format_args!(
+                    "el estado del allocator está corrupto: el bloque {l} libre figura en uso"
+                ));
             }
             *w |= b;
         }
@@ -387,7 +408,9 @@ impl Compartido {
         if self.zona[d] != ZONA_C {
             return Err(Error::ZonaCruzada);
         }
-        if d == yo.id { yo.free_local(self, g, true) } else {
+        if d == yo.id {
+            yo.free_local(self, g, true)
+        } else {
             self.colas[d].push(g);
             Ok(())
         }
@@ -419,7 +442,11 @@ struct DuenoAtom {
 impl Compartido1 {
     #[inline(always)]
     fn global(&self, d: usize, l: u32) -> usize {
-        if self.entrelazado { l as usize * self.duenos + d } else { d * self.nb + l as usize }
+        if self.entrelazado {
+            l as usize * self.duenos + d
+        } else {
+            d * self.nb + l as usize
+        }
     }
     #[inline(always)]
     fn alloc(&self, yo: &mut DuenoAtom) -> Option<u32> {
@@ -457,7 +484,10 @@ fn medir_un_hilo(nombre: &str, mut f: impl FnMut(u64)) -> u64 {
         mejor = mejor.min(t);
     }
     let ns_par = tsc_to_ns_milli(mejor) / PARES;
-    say!("MEDIDA un-hilo {nombre}: {} ns por par malloc+free (mínimo de 5 vueltas de {PARES})", milli(ns_par));
+    say!(
+        "MEDIDA un-hilo {nombre}: {} ns por par malloc+free (mínimo de 5 vueltas de {PARES})",
+        milli(ns_par)
+    );
     ns_par
 }
 
@@ -468,7 +498,7 @@ fn un_hilo(llave: Option<i32>) {
 
     // La zona de Rust: sin verificación de "en uso".
     let c = Compartido::new(1, nb, &[ZONA_RUST]);
-    let mut d = Dueno::new(0, nb, ZONA_RUST, None);
+    let mut d = Dueno::new(0, nb, None);
     let rust = medir_un_hilo("zona Rust (sin verificar)", |n| {
         for _ in 0..n {
             let g = d.alloc(&c, false).unwrap();
@@ -479,7 +509,7 @@ fn un_hilo(llave: Option<i32>) {
 
     // La zona de C con dueño único: verificación con escrituras comunes.
     let c = Compartido::new(1, nb, &[ZONA_C]);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
     let cdueno = medir_un_hilo("zona C, dueño único (verifica, sin atomics)", |n| {
         for _ in 0..n {
             let g = d.alloc(&c, true).unwrap();
@@ -489,8 +519,17 @@ fn un_hilo(llave: Option<i32>) {
     });
 
     // La referencia: bitmap con lock (sin compartir líneas: un solo hilo).
-    let r = Compartido1 { bits: (0..nb / 64).map(|_| AtomicU64::new(0)).collect(), duenos: 1, nb, entrelazado: false };
-    let mut da = DuenoAtom { id: 0, libres: (0..nb as u32).rev().collect(), detectados: 0 };
+    let r = Compartido1 {
+        bits: (0..nb / 64).map(|_| AtomicU64::new(0)).collect(),
+        duenos: 1,
+        nb,
+        entrelazado: false,
+    };
+    let mut da = DuenoAtom {
+        id: 0,
+        libres: (0..nb as u32).rev().collect(),
+        detectados: 0,
+    };
     let atom = medir_un_hilo("referencia: bitmap compartido con lock", |n| {
         for _ in 0..n {
             let l = r.alloc(&mut da).unwrap();
@@ -503,7 +542,7 @@ fn un_hilo(llave: Option<i32>) {
         let ll = Llave::de(k);
         wrpkru(ll.abierta);
         let c = Compartido::new(1, nb, &[ZONA_C]);
-        let mut d = Dueno::new(0, nb, ZONA_C, Some(k));
+        let mut d = Dueno::new(0, nb, Some(k));
         wrpkru(ll.cerrada);
         let por_op = medir_un_hilo("zona C, dueño único, con la llave por operación", |n| {
             for _ in 0..n {
@@ -531,10 +570,19 @@ fn un_hilo(llave: Option<i32>) {
         });
         say!(
             "RESUMEN un-hilo (ns por par): Rust {} · C dueño {} · C dueño+llave/op {} · C dueño+llave/lote {} · lock {}",
-            milli(rust), milli(cdueno), milli(por_op), milli(por_lote), milli(atom)
+            milli(rust),
+            milli(cdueno),
+            milli(por_op),
+            milli(por_lote),
+            milli(atom)
         );
     } else {
-        say!("RESUMEN un-hilo (ns por par): Rust {} · C dueño {} · lock {}", milli(rust), milli(cdueno), milli(atom));
+        say!(
+            "RESUMEN un-hilo (ns por par): Rust {} · C dueño {} · lock {}",
+            milli(rust),
+            milli(cdueno),
+            milli(atom)
+        );
     }
 }
 
@@ -561,8 +609,12 @@ fn ocho_hilos() {
             hs.push(
                 thread::spawn(move || {
                     pin(t);
-                    let mut d = Dueno::new(t, nb, if modo == 0 { ZONA_RUST } else { ZONA_C }, None);
-                    let mut da = DuenoAtom { id: t, libres: (0..nb as u32).rev().collect(), detectados: 0 };
+                    let mut d = Dueno::new(t, nb, None);
+                    let mut da = DuenoAtom {
+                        id: t,
+                        libres: (0..nb as u32).rev().collect(),
+                        detectados: 0,
+                    };
                     listo.fetch_add(1, AcqRel);
                     while listo.load(Acquire) < T {
                         spin_loop();
@@ -591,14 +643,25 @@ fn ocho_hilos() {
         }
         let mut v: Vec<u64> = hs.into_iter().map(|h| h.join()).collect();
         v.sort_unstable();
-        say!("MEDIDA 8-hilos {nombre}: {} ns por operación (mediana de 8 hilos; mín {} máx {})", milli(v[3]), milli(v[0]), milli(v[7]));
+        say!(
+            "MEDIDA 8-hilos {nombre}: {} ns por operación (mediana de 8 hilos; mín {} máx {})",
+            milli(v[3]),
+            milli(v[0]),
+            milli(v[7])
+        );
         v[3]
     };
     let a = correr("zona Rust (sin verificar)", 0);
     let b = correr("zona C, dueño único", 1);
     let cc = correr("referencia: lock, cada dueño en sus líneas", 2);
     let dd = correr("referencia: lock, líneas compartidas entre dueños", 3);
-    say!("RESUMEN 8-hilos (ns por op): Rust {} · C dueño {} · lock propio {} · lock compartido {}", milli(a), milli(b), milli(cc), milli(dd));
+    say!(
+        "RESUMEN 8-hilos (ns por op): Rust {} · C dueño {} · lock propio {} · lock compartido {}",
+        milli(a),
+        milli(b),
+        milli(cc),
+        milli(dd)
+    );
 }
 
 /// Los free desde otro hilo: un productor (CPU 4) libera bloques del dueño (CPU 2) por la cola.
@@ -607,7 +670,7 @@ fn remotos() {
     let nb = 1 << 20;
     let c = Arc::new(Compartido::new(2, nb, &[ZONA_C, ZONA_C]));
     pin(2);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
     let tanda = 60_000usize; // menos que la capacidad de la cola: el productor nunca espera
     let mut ns_prod = Vec::new();
     let mut ns_dren = Vec::new();
@@ -616,7 +679,7 @@ fn remotos() {
         let c2 = c.clone();
         let h = thread::spawn(move || {
             pin(4);
-            let mut yo = Dueno::new(1, 64, ZONA_C, None); // el dueño del productor (no se usa: todo es remoto)
+            let mut yo = Dueno::new(1, 64, None); // el dueño del productor (no se usa: todo es remoto)
             let t0 = rdtsc();
             for &g in &ids {
                 c2.free_c(&mut yo, g).unwrap();
@@ -632,10 +695,17 @@ fn remotos() {
             die(format_args!("drenó {n} de {tanda}"));
         }
     }
-    check(d.top == nb && d.detectados == 0, format_args!("después de 20 tandas, el dueño recuperó todos sus bloques y ningún falso free doble"));
+    check(
+        d.top == nb && d.detectados == 0,
+        format_args!("después de 20 tandas, el dueño recuperó todos sus bloques y ningún falso free doble"),
+    );
     ns_prod.sort_unstable();
     ns_dren.sort_unstable();
-    say!("MEDIDA remotos: el productor paga {} ns por free remoto; el dueño, {} ns por free aplicado (medianas de 20 tandas de {tanda})", milli(ns_prod[10]), milli(ns_dren[10]));
+    say!(
+        "MEDIDA remotos: el productor paga {} ns por free remoto; el dueño, {} ns por free aplicado (medianas de 20 tandas de {tanda})",
+        milli(ns_prod[10]),
+        milli(ns_dren[10])
+    );
 }
 
 // ───────────────────────── controles ─────────────────────────
@@ -644,31 +714,51 @@ fn controles_secuenciales() {
     say!("== controles secuenciales");
     let nb = 4096;
     let c = Compartido::new(3, nb, &[ZONA_C, ZONA_C, ZONA_RUST]);
-    let mut d0 = Dueno::new(0, nb, ZONA_C, None);
-    let mut d1 = Dueno::new(1, nb, ZONA_C, None);
+    let mut d0 = Dueno::new(0, nb, None);
+    let mut d1 = Dueno::new(1, nb, None);
 
     let g = d0.alloc(&c, true).unwrap();
     check(c.free_c(&mut d0, g).is_ok(), format_args!("el free correcto pasa"));
-    check(c.free_c(&mut d0, g) == Err(Error::FreeDoble), format_args!("el free doble local se detecta"));
+    check(
+        c.free_c(&mut d0, g) == Err(Error::FreeDoble),
+        format_args!("el free doble local se detecta"),
+    );
 
     let g = d0.alloc(&c, true).unwrap();
     c.free_c(&mut d1, g).unwrap();
     c.free_c(&mut d1, g).unwrap(); // dos mensajes del mismo bloque
     let antes = d0.detectados;
     d0.drenar(&c, true);
-    check(d0.detectados == antes + 1, format_args!("el free doble remoto (dos mensajes) se detecta al drenar: {} detección", d0.detectados - antes));
+    check(
+        d0.detectados == antes + 1,
+        format_args!(
+            "el free doble remoto (dos mensajes) se detecta al drenar: {} detección",
+            d0.detectados - antes
+        ),
+    );
 
     let g_rust = (2 * nb) as u32; // un bloque de la zona de Rust
-    check(c.free_c(&mut d0, g_rust) == Err(Error::ZonaCruzada), format_args!("liberar desde C un bloque de la zona de Rust se detecta (zona cruzada)"));
-    check(c.free_c(&mut d0, u32::MAX) == Err(Error::FueraDeRango), format_args!("un puntero que no es del allocator se detecta (fuera de rango)"));
+    check(
+        c.free_c(&mut d0, g_rust) == Err(Error::ZonaCruzada),
+        format_args!("liberar desde C un bloque de la zona de Rust se detecta (zona cruzada)"),
+    );
+    check(
+        c.free_c(&mut d0, u32::MAX) == Err(Error::FueraDeRango),
+        format_args!("un puntero que no es del allocator se detecta (fuera de rango)"),
+    );
 
     // El control de la política de Rust: la zona de Rust no verifica, a propósito (el compilador ya lo
     // probó). Un free doble ahí no se detecta: el control dice que la política es la que se pidió.
     let cr = Compartido::new(1, nb, &[ZONA_RUST]);
-    let mut dr = Dueno::new(0, nb, ZONA_RUST, None);
+    let mut dr = Dueno::new(0, nb, None);
     let g = dr.alloc(&cr, false).unwrap();
     dr.free_local(&cr, g, false).unwrap();
-    check(dr.free_local(&cr, g, false).is_ok(), format_args!("control de la política: la zona de Rust no verifica (el free doble pasa; ahí no puede ocurrir en código seguro)"));
+    check(
+        dr.free_local(&cr, g, false).is_ok(),
+        format_args!(
+            "control de la política: la zona de Rust no verifica (el free doble pasa; ahí no puede ocurrir en código seguro)"
+        ),
+    );
 }
 
 /// El free doble simultáneo: dos hilos liberan el mismo bloque al mismo tiempo, `ensayos` veces.
@@ -681,7 +771,7 @@ fn doble_simultaneo() {
     let nb = 1 << 18;
     let c = Arc::new(Compartido::new(3, nb, &[ZONA_C, ZONA_C, ZONA_C]));
     pin(2);
-    let mut d = Dueno::new(0, nb, ZONA_C, None);
+    let mut d = Dueno::new(0, nb, None);
 
     // Para cada ensayo, el dueño publica el bloque y la generación; los dos hilos lo liberan a la vez.
     let bloque = Arc::new(AtomicU32::new(0));
@@ -693,7 +783,7 @@ fn doble_simultaneo() {
         hs.push(
             thread::spawn(move || {
                 pin(cpu);
-                let mut yo = Dueno::new(k, 64, ZONA_C, None);
+                let mut yo = Dueno::new(k, 64, None);
                 let mut visto = 0;
                 for _ in 0..ENSAYOS {
                     while turno.load(Acquire) == visto {
@@ -737,8 +827,19 @@ fn doble_simultaneo() {
         }
         visto[l] = true;
     }
-    check(malos == 0, format_args!("dueño único: en {ENSAYOS} ensayos, cada free doble simultáneo se detectó exactamente una vez ({malos} ensayos mal)"));
-    check(dup == 0 && d.top == nb, format_args!("dueño único: la lista de libres quedó sin duplicados ({dup}) y completa ({} de {nb})", d.top));
+    check(
+        malos == 0,
+        format_args!(
+            "dueño único: en {ENSAYOS} ensayos, cada free doble simultáneo se detectó exactamente una vez ({malos} ensayos mal)"
+        ),
+    );
+    check(
+        dup == 0 && d.top == nb,
+        format_args!(
+            "dueño único: la lista de libres quedó sin duplicados ({dup}) y completa ({} de {nb})",
+            d.top
+        ),
+    );
 
     // El control negativo: el estado compartido sin atomics (el "byte sin lock"). Los dos hilos leen el
     // byte "en uso" del bloque y, si dice 1, escriben 0 y lo devuelven a una lista compartida.
@@ -784,7 +885,12 @@ fn doble_simultaneo() {
     for h in hs {
         h.join();
     }
-    check(ambos > 0, format_args!("control negativo (estado compartido sin atomics): en {ambos} de {ENSAYOS} ensayos los dos free pasaron y el bloque quedó dos veces en la lista"));
+    check(
+        ambos > 0,
+        format_args!(
+            "control negativo (estado compartido sin atomics): en {ambos} de {ENSAYOS} ensayos los dos free pasaron y el bloque quedó dos veces en la lista"
+        ),
+    );
 }
 
 /// La protection key: un proceso hijo escribe en el estado del allocator sin abrir la llave y tiene que
@@ -793,16 +899,26 @@ fn llave_controles(k: i32) {
     say!("== la protection key {k} sobre el estado del allocator");
     let ll = Llave::de(k);
     let p = mapear(4096);
-    let r = unsafe { raw::pkey_mprotect(p as u64, 4096, (PROT_READ | PROT_WRITE) as u64, k) };
-    if r != 0 {
-        die(format_args!("pkey_mprotect: {r}"));
-    }
+    poner_llave(p, 4096, k);
     let libre = mapear(4096);
 
     // modo 0: escribe sin abrir; 1: abre y escribe; 2: escribe en la página sin llave.
+    let clone3 = Clone3::sondear().unwrap_or_else(|| die(format_args!("el kernel no tiene clone3")));
     let hijo = |modo: u32| -> i32 {
-        let mut ca = clone_args { flags: 0, pidfd: 0, child_tid: 0, parent_tid: 0, exit_signal: SIGCHLD as u64, stack: 0, stack_size: 0, tls: 0, set_tid: 0, set_tid_size: 0, cgroup: 0 };
-        let pid = unsafe { raw::clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
+        let mut ca = clone_args {
+            flags: 0,
+            pidfd: 0,
+            child_tid: 0,
+            parent_tid: 0,
+            exit_signal: SIGCHLD as u64,
+            stack: 0,
+            stack_size: 0,
+            tls: 0,
+            set_tid: 0,
+            set_tid_size: 0,
+            cgroup: 0,
+        };
+        let pid = unsafe { clone3.clone3(&mut ca, core::mem::size_of::<clone_args>() as u64) };
         if pid < 0 {
             die(format_args!("clone3: {pid}"));
         }
@@ -826,11 +942,20 @@ fn llave_controles(k: i32) {
         st
     };
     let s0 = hijo(0);
-    check(s0 & 0x7f == 11, format_args!("escribir en el estado con la llave cerrada: el hijo muere con SIGSEGV (estado {s0:#x})"));
+    check(
+        s0 & 0x7f == 11,
+        format_args!("escribir en el estado con la llave cerrada: el hijo muere con SIGSEGV (estado {s0:#x})"),
+    );
     let s1 = hijo(1);
-    check(s1 == 0, format_args!("con la llave abierta, la misma escritura pasa (estado {s1:#x})"));
+    check(
+        s1 == 0,
+        format_args!("con la llave abierta, la misma escritura pasa (estado {s1:#x})"),
+    );
     let s2 = hijo(2);
-    check(s2 == 0, format_args!("en una página sin llave, la escritura pasa (estado {s2:#x})"));
+    check(
+        s2 == 0,
+        format_args!("en una página sin llave, la escritura pasa (estado {s2:#x})"),
+    );
 
     // El costo de abrir y cerrar.
     let t0 = rdtsc();
@@ -838,14 +963,22 @@ fn llave_controles(k: i32) {
         wrpkru(core::hint::black_box(ll.abierta));
         wrpkru(core::hint::black_box(ll.cerrada));
     }
-    say!("MEDIDA llave: abrir y cerrar (dos WRPKRU) cuesta {} ns", milli(tsc_to_ns_milli(rdtsc() - t0) / PARES));
+    say!(
+        "MEDIDA llave: abrir y cerrar (dos WRPKRU) cuesta {} ns",
+        milli(tsc_to_ns_milli(rdtsc() - t0) / PARES)
+    );
 }
 
 fn main() -> i32 {
     calibrate();
-    say!("alloc_dueno: el TSC da {} ticks por ns", milli(TSC_PER_NS_MILLI.load(Relaxed)));
-    let k = unsafe { raw::pkey_alloc(0, 0) };
-    let llave = if k > 0 { Some(k as i32) } else {
+    say!(
+        "alloc_dueno: el TSC da {} ticks por ns",
+        milli(TSC_PER_NS_MILLI.load(Relaxed))
+    );
+    let k = PkeyAlloc::sondear().map_or(-(ENOSYS as isize), |p| unsafe { p.pkey_alloc(0, 0) });
+    let llave = if k > 0 {
+        Some(k as i32)
+    } else {
         say!("SKIP parcial: pkey_alloc dio {k}; sin protection keys no se miden las variantes con llave");
         None
     };

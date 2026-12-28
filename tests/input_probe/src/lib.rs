@@ -14,12 +14,12 @@ extern crate midlanx_core;
 
 use core::ffi::CStr;
 use core::fmt::Write;
-use midlanx_core::epoll::{Epoll, Event};
-use midlanx_core::input::{scan, Grab, InputDevice, InputState, Kinds};
-use midlanx_core::time::monotonic_us;
-use midlanx_core::{errno, Errno};
 use midland_uapi::consts::*;
 use midland_uapi::raw;
+use midlanx_core::epoll::{Epoll, Event};
+use midlanx_core::input::{Grab, InputDevice, InputState, Kinds, scan};
+use midlanx_core::time::monotonic_us;
+use midlanx_core::{Errno, errno};
 
 /// Los nombres de los dispositivos virtuales de input_uinput.
 const TEST_PREFIX: &[u8] = b"midland-input-test";
@@ -154,7 +154,11 @@ fn run(argc: i32, argv: *const *const u8) -> i32 {
     let mut ignored = 0usize;
     let stats = scan(Kinds::KEYBOARD.union(Kinds::POINTER).union(Kinds::WHEEL), None, |d| {
         if d.name().starts_with(TEST_PREFIX) {
-            outln!("ignorado: {} \"{}\" (dispositivo de prueba, no es hardware)", s(d.path()), s(d.name()));
+            outln!(
+                "ignorado: {} \"{}\" (dispositivo de prueba, no es hardware)",
+                s(d.path()),
+                s(d.name())
+            );
             ignored += 1;
             return true; // se suelta acá: el Drop cierra el fd
         }
@@ -167,7 +171,10 @@ fn run(argc: i32, argv: *const *const u8) -> i32 {
     let stats = match stats {
         Ok(st) => st,
         Err(e) => {
-            outln!("SKIP: no hay nodos /dev/input/event* visibles (¿sandbox sin /dev/input?): {}", En(e));
+            outln!(
+                "SKIP: no hay nodos /dev/input/event* visibles (¿sandbox sin /dev/input?): {}",
+                En(e)
+            );
             return 77;
         }
     };
@@ -178,7 +185,9 @@ fn run(argc: i32, argv: *const *const u8) -> i32 {
         return 77;
     }
     if n == 0 && ignored > 0 {
-        outln!("SKIP: sólo hay dispositivos de prueba ({ignored}); ningún teclado ni mouse real ({denied} sin permiso)");
+        outln!(
+            "SKIP: sólo hay dispositivos de prueba ({ignored}); ningún teclado ni mouse real ({denied} sin permiso)"
+        );
         return 77;
     }
     if n == 0 && denied > 0 {
@@ -234,7 +243,11 @@ fn run(argc: i32, argv: *const *const u8) -> i32 {
                 }
                 // El error devuelve el préstamo del dispositivo: sigue sin grab.
                 Err(f) => {
-                    outln!("grab: {} falló ({}); lo que teclees seguirá llegando a la tty", s(f.dev.path()), En(f.errno));
+                    outln!(
+                        "grab: {} falló ({}); lo que teclees seguirá llegando a la tty",
+                        s(f.dev.path()),
+                        En(f.errno)
+                    );
                     Entry::Plain(f.dev)
                 }
             }
@@ -265,7 +278,9 @@ fn run(argc: i32, argv: *const *const u8) -> i32 {
         };
         for ev in &evs[..got] {
             let i = ev.data as usize;
-            let Some(entry) = entries.get_mut(i).and_then(|e| e.as_mut()) else { continue };
+            let Some(entry) = entries.get_mut(i).and_then(|e| e.as_mut()) else {
+                continue;
+            };
             let dead = match entry.dev().pump(&mut st) {
                 Ok(_) => false,
                 Err(e) if e == errno(ENODEV) => {

@@ -1,9 +1,12 @@
-//! El malloc de Midland (RFC 0004 §0 y §6, opción B, decidida por William el 2026-11-20).
+//! El malloc de Midland (RFC 0004 §6, opción B).
 //!
-//! **Qué es:** el `#[global_allocator]` de los binarios de Midland, sin libc. Es la instancia de Midland
-//! del allocator; la de la libc (más restringida) se hace después, y mientras tanto la libc sigue con
-//! Scudo. Cada instancia tiene su propia memoria: esta arena, su tabla y sus pilas son `mmap` propios,
-//! con páginas de guarda y sellados con `mseal`.
+//! **Qué es:** el único heap del proceso (decidido por William el 2026-12-27; reemplaza las dos instancias del
+//! RFC 0004 §0). Es el `#[global_allocator]` de los binarios de Midland y, por [`crate::c_abi`], el `malloc` de la
+//! libc: el de Mesa, libc++ y Swift. La arena, su tabla y sus pilas son `mmap` propios, con páginas de guarda y
+//! sellados con `mseal`.
+//!
+//! **Las dos puertas:** Rust libera con el `Layout` ([`MidlandAlloc`]), que se verifica contra el span. C libera
+//! sólo con el puntero ([`free`]): el tamaño sale de la cabecera del span, y se verifica todo menos el tamaño.
 //!
 //! **Las capas, como TCMalloc** (RFC 0004 §6):
 //! 1. **La pila por ranura** (`rseq.rs`): 64 bloques libres por (ranura `mm_cid`, clase), en una sección
@@ -19,7 +22,7 @@
 //!
 //! **Lo que verifica en ejecución** (RFC 0004 §5: la instancia de Midland no verifica el free doble en el
 //! camino rápido, porque el código seguro de Rust no puede hacerlo; lo que queda es el `unsafe`):
-//! - **siempre, en cada `dealloc`:** el `Layout` contra el span (estado, clase, borde del bloque) y que el
+//! - **siempre, en cada `dealloc` de Rust:** el `Layout` contra el span (estado, clase, borde del bloque) y que el
 //!   puntero sea de la arena. Sólo lee: no rompe la regla de rseq.
 //! - **en el camino del dueño:** el bit `out` al devolver bloques al span (al vaciar la pila llena y al
 //!   drenar la cola): un free doble que llega ahí se detecta.
@@ -35,8 +38,9 @@ pub mod runs;
 
 use classes::{MAX_SMALL, NCLASSES, SIZES};
 use core::alloc::{GlobalAlloc, Layout};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use midland_uapi::consts::*;
+use midland_uapi::disponible::Mseal;
 use midland_uapi::raw;
 use rseq::{CAP, NSLOT, SLOT};
 
@@ -81,7 +85,12 @@ type Queue = queue::Queue<QCAP>;
 
 // ── Las regiones (todas `mmap` propios). La base arranca en 1 << 63: ningún puntero de usuario cae en
 //    la arena antes de iniciar, y el free rápido no pregunta si arrancó. ──
-static BASE: AtomicUsize = AtomicUsize::new(1 << 63);
+//
+//    `BASE` se exporta con un nombre fijo: dos copias de este crate en un binario serían dos heaps. Con el nombre,
+//    el enlace falla por símbolo duplicado, y si el enlazador llegara a unir las dos, `init_slow` lo ve y aborta.
+#[unsafe(export_name = "midlanx_core_heap")]
+static BASE: AtomicUsize = AtomicUsize::new(NO_BASE);
+const NO_BASE: usize = 1 << 63;
 static CAB: AtomicUsize = AtomicUsize::new(0);
 static METAS: AtomicUsize = AtomicUsize::new(0);
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -145,17 +154,21 @@ fn die(what: &str, p: usize) -> ! {
     }
     buf[n] = b')';
     buf[n + 1] = b'\n';
-    unsafe {
-        raw::write(2, buf.as_ptr(), (n + 2) as u64);
-        raw::kill(raw::getpid() as i32, SIGABRT as i32);
-        raw::exit_group(134);
-    }
+    unsafe { raw::write(2, buf.as_ptr(), (n + 2) as u64) };
+    crate::abort()
 }
 
 // ── Arrancar: reservar las regiones, con guardas y selladas ──
 fn map(len: usize) -> usize {
     let p = unsafe {
-        raw::mmap(0, len as u64, (PROT_READ | PROT_WRITE) as u64, (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64, u64::MAX, 0)
+        raw::mmap(
+            0,
+            len as u64,
+            (PROT_READ | PROT_WRITE) as u64,
+            (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64,
+            u64::MAX,
+            0,
+        )
     };
     if p < 0 { 0 } else { p as usize }
 }
@@ -175,8 +188,12 @@ fn region(len: usize, align: usize) -> usize {
     }
     start
 }
-fn seal(start: usize, len: usize) {
-    let r = unsafe { raw::mseal(start as u64, len as u64, 0) };
+/// Sin `mseal` (kernel < 6.10) el malloc anda igual, con las regiones sin sellar: queda el `-ENOSYS` en [`R_SEAL`].
+fn seal(mseal: Option<Mseal>, start: usize, len: usize) {
+    let r = match mseal {
+        Some(m) => unsafe { m.mseal(start as u64, len as u64, 0) },
+        None => -(ENOSYS as isize),
+    };
     R_SEAL.store(r as u64, Relaxed);
 }
 
@@ -189,6 +206,9 @@ fn ready() {
 #[cold]
 fn init_slow() {
     if INIT.compare_exchange(0, 1, AcqRel, Acquire).is_ok() {
+        if base() != NO_BASE {
+            die("hay dos copias del malloc de Midland en este binario", base());
+        }
         let cab_b = NSPANS * 4;
         let meta_b = NSPANS * META;
         let out_b = NSPANS * BITS;
@@ -200,7 +220,10 @@ fn init_slow() {
         let st = region(STACK_BYTES, PAGE);
         let a = region(ARENA, HUGE);
         unsafe {
-            R_HUGE.store(raw::madvise(a as u64, ARENA as u64, MADV_HUGEPAGE as i32) as u64, Relaxed);
+            R_HUGE.store(
+                raw::madvise(a as u64, ARENA as u64, MADV_HUGEPAGE as i32) as u64,
+                Relaxed,
+            );
             // Las colas: cada casilla arranca con su número de secuencia (Vyukov).
             let ow = w as *const Owner;
             for k in 0..NOWNERS {
@@ -210,8 +233,16 @@ fn init_slow() {
                 }
             }
         }
-        for (s, l) in [(c, cab_b), (m, meta_b), (o, out_b), (w, own_b), (st, STACK_BYTES), (a, ARENA)] {
-            seal(s - PAGE, l + 2 * PAGE);
+        let mseal = Mseal::sondear();
+        for (s, l) in [
+            (c, cab_b),
+            (m, meta_b),
+            (o, out_b),
+            (w, own_b),
+            (st, STACK_BYTES),
+            (a, ARENA),
+        ] {
+            seal(mseal, s - PAGE, l + 2 * PAGE);
         }
         CAB.store(c, Relaxed);
         METAS.store(m, Relaxed);
@@ -245,7 +276,6 @@ fn unlock(l: &AtomicU32) {
 static ARENA_LOCK: AtomicU32 = AtomicU32::new(0);
 /// Las corridas libres de la arena (`runs.rs`), con el lock de la arena.
 static RUNS: runs::Runs = runs::Runs::new(NSPANS);
-
 
 // ── Las cuentas, para las pruebas ──
 pub struct Stats {
@@ -299,10 +329,15 @@ fn metas() -> &'static [Meta] {
     unsafe { core::slice::from_raw_parts(METAS.load(Relaxed) as *const Meta, NSPANS) }
 }
 fn take_spans(n: usize) -> Option<usize> {
+    take_spans_fresh(n).map(|(s, _)| s)
+}
+/// Como [`take_spans`], y además si nunca se usaron: son páginas que el kernel todavía no dio, o sea ceros.
+fn take_spans_fresh(n: usize) -> Option<(usize, bool)> {
     lock(&ARENA_LOCK);
+    let bump = RUNS.bump();
     let r = RUNS.take(metas(), n);
     unlock(&ARENA_LOCK);
-    r
+    r.map(|s| (s, s >= bump))
 }
 /// Devuelve `s..s+n` a la arena. `since`: desde qué pasada está sin usarse (un bloque grande recién
 /// liberado, la de ahora; un span chico que el mantenimiento saca, la de cuando quedó vacío).
@@ -347,7 +382,7 @@ fn now_ms() -> u32 {
 }
 
 fn maybe_maintain() {
-    if TICKS.fetch_add(1, Relaxed) % 64 != 0 {
+    if !TICKS.fetch_add(1, Relaxed).is_multiple_of(64) {
         return;
     }
     let t = now_ms();
@@ -383,7 +418,11 @@ pub fn maintain(age: u32) -> (usize, usize) {
                 let m = meta(s as usize);
                 let next = m.next.load(Relaxed);
                 if m.count.load(Relaxed) == 0 && old(m.since.load(Relaxed)) {
-                    if prev == NONE { ow.partial[c].store(next, Relaxed) } else { meta(prev as usize).next.store(next, Relaxed) }
+                    if prev == NONE {
+                        ow.partial[c].store(next, Relaxed)
+                    } else {
+                        meta(prev as usize).next.store(next, Relaxed)
+                    }
                     m.listed.store(0, Relaxed);
                     // Ya llevaba `age` pasadas vacío: vuelve a la arena con su antigüedad.
                     give_spans(s as usize, 1, m.since.load(Relaxed));
@@ -428,9 +467,7 @@ pub fn maintain(age: u32) -> (usize, usize) {
         }
         // Las pasadas automáticas hacen a lo sumo un lote; `trim` sigue hasta que no queda nada.
         if k < MAX_RUNS || age != 0 {
-            if !(k == MAX_RUNS && age == 0) {
-                break;
-            }
+            break;
         }
     }
     unlock(&ARENA_LOCK);
@@ -454,9 +491,18 @@ fn new_span(o: usize, c: usize) -> Option<usize> {
     N_SPANS.fetch_add(1, Relaxed);
     let nb = blocks(c);
     let b = out(s);
-    for w in 0..64 {
+    for (w, word) in b.iter().enumerate() {
         let lo = w * 64;
-        b[w].store(if lo >= nb { u64::MAX } else if lo + 64 <= nb { 0 } else { u64::MAX << (nb - lo) }, Relaxed);
+        word.store(
+            if lo >= nb {
+                u64::MAX
+            } else if lo + 64 <= nb {
+                0
+            } else {
+                u64::MAX << (nb - lo)
+            },
+            Relaxed,
+        );
     }
     let m = meta(s);
     m.count.store(0, Relaxed);
@@ -482,8 +528,8 @@ fn take_blocks(o: usize, c: usize, dst: &mut [usize]) -> usize {
         }
         let s = s as usize;
         let (b, m, d) = (out(s), meta(s), span_addr(s));
-        'words: for w in 0..64 {
-            let mut v = b[w].load(Relaxed);
+        'words: for (w, word) in b.iter().enumerate() {
+            let mut v = word.load(Relaxed);
             while v != u64::MAX {
                 let bit = (!v).trailing_zeros() as usize;
                 v |= 1 << bit;
@@ -491,11 +537,11 @@ fn take_blocks(o: usize, c: usize, dst: &mut [usize]) -> usize {
                 k += 1;
                 m.count.fetch_add(1, Relaxed);
                 if k == dst.len() {
-                    b[w].store(v, Relaxed);
+                    word.store(v, Relaxed);
                     break 'words;
                 }
             }
-            b[w].store(v, Relaxed);
+            word.store(v, Relaxed);
         }
         if m.count.load(Relaxed) as usize == nb {
             // Lleno: sale de la lista (es la cabeza).
@@ -558,37 +604,35 @@ fn alloc_slow(c: usize) -> *mut u8 {
     if !rseq::register() {
         return alloc_fallback(c);
     }
-    loop {
-        let o = rseq::current_slot() as usize;
-        if o >= NSLOT {
-            return alloc_fallback(c);
-        }
-        // Puede que otro hilo con la misma ranura la haya llenado mientras tanto.
-        let p = rseq::pop(stack_base(c), ROW_SHIFT, o as u32);
-        if p != 0 {
-            return p as *mut u8;
-        }
-        let ow = owner(o);
-        lock(&ow.lock);
-        drain(o);
-        let mut got = [0usize; BATCH];
-        let k = take_blocks(o, c, &mut got);
-        if k == 0 {
-            unlock(&ow.lock);
-            return core::ptr::null_mut();
-        }
-        N_REFILL.fetch_add(1, Relaxed);
-        maybe_maintain();
-        // Uno sale; los demás, a la pila de `o` (si el hilo sigue en `o`; si no, vuelven al span).
-        let mine = got[k - 1];
-        for &q in &got[..k - 1] {
-            if rseq::push_expected(stack_base(c), ROW_SHIFT, o as u32, q) != rseq::OK {
-                return_block(o, q);
-            }
-        }
-        unlock(&ow.lock);
-        return mine as *mut u8;
+    let o = rseq::current_slot() as usize;
+    if o >= NSLOT {
+        return alloc_fallback(c);
     }
+    // Puede que otro hilo con la misma ranura la haya llenado mientras tanto.
+    let p = rseq::pop(stack_base(c), ROW_SHIFT, o as u32);
+    if p != 0 {
+        return p as *mut u8;
+    }
+    let ow = owner(o);
+    lock(&ow.lock);
+    drain(o);
+    let mut got = [0usize; BATCH];
+    let k = take_blocks(o, c, &mut got);
+    if k == 0 {
+        unlock(&ow.lock);
+        return core::ptr::null_mut();
+    }
+    N_REFILL.fetch_add(1, Relaxed);
+    maybe_maintain();
+    // Uno sale; los demás, a la pila de `o` (si el hilo sigue en `o`; si no, vuelven al span).
+    let mine = got[k - 1];
+    for &q in &got[..k - 1] {
+        if rseq::push_expected(stack_base(c), ROW_SHIFT, o as u32, q) != rseq::OK {
+            return_block(o, q);
+        }
+    }
+    unlock(&ow.lock);
+    mine as *mut u8
 }
 
 /// Los hilos sin rseq: la ranura de respaldo, siempre con su lock y sin pila.
@@ -601,29 +645,56 @@ fn alloc_fallback(c: usize) -> *mut u8 {
     let mut got = [0usize; 1];
     let k = take_blocks(FALLBACK, c, &mut got);
     unlock(&ow.lock);
-    if k == 0 { core::ptr::null_mut() } else { got[0] as *mut u8 }
+    if k == 0 {
+        core::ptr::null_mut()
+    } else {
+        got[0] as *mut u8
+    }
 }
 
-#[cold]
 fn alloc_large(size: usize, align: usize) -> *mut u8 {
+    alloc_large_fresh(size, align).0
+}
+/// Un bloque grande, y si su memoria ya está en cero (ver [`take_spans_fresh`]).
+#[cold]
+fn alloc_large_fresh(size: usize, align: usize) -> (*mut u8, bool) {
     ready();
-    if align > SPAN {
-        return core::ptr::null_mut();
-    }
     let n = size.div_ceil(SPAN).max(1);
+    // Un span ya está alineado a SPAN. Para más, se piden de sobra y lo que queda a los costados vuelve a la arena.
+    let extra = if align > SPAN { align / SPAN - 1 } else { 0 };
     maybe_maintain();
-    let Some(s) = take_spans(n) else { return core::ptr::null_mut() };
+    let Some((r, fresh)) = take_spans_fresh(n + extra) else {
+        return (core::ptr::null_mut(), false);
+    };
+    let s = if extra == 0 {
+        r
+    } else {
+        (span_addr(r).next_multiple_of(align) - base()) >> SPAN_SHIFT
+    };
     N_LARGE.fetch_add(1, Relaxed);
     meta(s).count.store(n as u32, Relaxed);
     cab(s).store(header(ST_LARGE, 0, 0), Release);
-    span_addr(s) as *mut u8
+    if extra != 0 {
+        let (before, after) = (s - r, r + n + extra - (s + n));
+        if before != 0 {
+            give_spans(r, before, PASS.load(Relaxed));
+        }
+        if after != 0 {
+            give_spans(s + n, after, PASS.load(Relaxed));
+        }
+    }
+    (span_addr(s) as *mut u8, fresh)
 }
 
 /// La clase de un `Layout` (la misma cuenta en `alloc` y en `dealloc`).
 #[inline(always)]
 fn class_for(size: usize, align: usize) -> Option<usize> {
     let size = size.max(1);
-    if align <= 16 { classes::class_of(size) } else { classes::class_aligned(size, align) }
+    if align <= 16 {
+        classes::class_of(size)
+    } else {
+        classes::class_aligned(size, align)
+    }
 }
 
 // ── free ──
@@ -639,7 +710,10 @@ fn dealloc_checked(p: usize, l: Layout) {
         (ST_SMALL, Some(c)) => {
             // La verificación del Layout: sólo lee (la cabecera ya hacía falta).
             if (h >> 8 & 0xff) as usize != c {
-                die("el Layout del dealloc no es el del bloque (otro tamaño o alineación)", p);
+                die(
+                    "el Layout del dealloc no es el del bloque (otro tamaño o alineación)",
+                    p,
+                );
             }
             let bo = off & (SPAN - 1);
             if classes::block_index(bo, c) * SIZES[c] as usize != bo {
@@ -648,7 +722,9 @@ fn dealloc_checked(p: usize, l: Layout) {
             free_small(s, c, p);
         }
         (ST_LARGE, None) => free_large(s, p, l),
-        (ST_LARGE, Some(_)) | (ST_SMALL, None) => die("el Layout del dealloc no es el del bloque (chico contra grande)", p),
+        (ST_LARGE, Some(_)) | (ST_SMALL, None) => {
+            die("el Layout del dealloc no es el del bloque (chico contra grande)", p)
+        }
         _ => die("free de un bloque que no está en uso (o de un span libre)", p),
     }
 }
@@ -722,18 +798,160 @@ fn free_remote(o: usize, p: usize) {
 
 #[cold]
 fn free_large(s: usize, p: usize, l: Layout) {
+    if p == span_addr(s) && l.size().div_ceil(SPAN).max(1) != meta(s).count.load(Relaxed) as usize {
+        die("el Layout del dealloc no es el del bloque grande (otro tamaño)", p);
+    }
+    free_large_ptr(s, p)
+}
+
+/// Lo mismo sin `Layout`: el largo es el que anotó `alloc_large`.
+#[cold]
+fn free_large_ptr(s: usize, p: usize) {
     if p != span_addr(s) {
         die("free de un puntero que no es el comienzo de un bloque grande", p);
     }
     let n = meta(s).count.load(Relaxed) as usize;
-    if l.size().div_ceil(SPAN).max(1) != n {
-        die("el Layout del dealloc no es el del bloque grande (otro tamaño)", p);
-    }
-    if cab(s).compare_exchange(header(ST_LARGE, 0, 0), header(ST_FREE, 0, 0), AcqRel, Relaxed).is_err() {
+    if cab(s)
+        .compare_exchange(header(ST_LARGE, 0, 0), header(ST_FREE, 0, 0), AcqRel, Relaxed)
+        .is_err()
+    {
         die("free doble (grande)", p);
     }
     give_spans(s, n, PASS.load(Relaxed));
     maybe_maintain();
+}
+
+// ── La puerta de C: sólo con el puntero ──
+
+/// Qué hay en `p`: su span, su clase (`None` si es un bloque grande) y sus bytes útiles. Aborta si `p` no es el
+/// comienzo de un bloque en uso.
+#[inline(always)]
+fn block_at(p: usize) -> (usize, Option<usize>, usize) {
+    let off = p.wrapping_sub(base());
+    if off >= ARENA {
+        die("free de un puntero que no es de este allocator", p);
+    }
+    let s = off >> SPAN_SHIFT;
+    let h = cab(s).load(Acquire);
+    match h & 0xff {
+        ST_SMALL => {
+            let c = (h >> 8 & 0xff) as usize;
+            let (bo, size) = (off & (SPAN - 1), SIZES[c] as usize);
+            if classes::block_index(bo, c) * size != bo {
+                die("free de un puntero que no es el comienzo de un bloque", p);
+            }
+            (s, Some(c), size)
+        }
+        ST_LARGE => {
+            if p != span_addr(s) {
+                die("free de un puntero que no es el comienzo de un bloque grande", p);
+            }
+            (s, None, meta(s).count.load(Relaxed) as usize * SPAN)
+        }
+        _ => die("free de un bloque que no está en uso (o de un span libre)", p),
+    }
+}
+
+/// `size` bytes alineados a `align` (potencia de dos), o nulo si no hay lugar.
+#[inline(always)]
+pub fn malloc(size: usize, align: usize) -> *mut u8 {
+    match class_for(size, align) {
+        Some(c) => alloc_class(c),
+        None => alloc_large(size, align),
+    }
+}
+
+/// Como [`malloc`], en cero. Un bloque grande de memoria sin usar no se escribe: ya son ceros, y tocarlo haría que
+/// el kernel diera todas sus páginas.
+pub fn zalloc(size: usize, align: usize) -> *mut u8 {
+    let (p, zeroed) = match class_for(size, align) {
+        Some(c) => (alloc_class(c), false),
+        None => alloc_large_fresh(size, align),
+    };
+    if !p.is_null() && !zeroed {
+        unsafe { core::ptr::write_bytes(p, 0, size) };
+    }
+    p
+}
+
+/// Libera un bloque sabiendo sólo su puntero.
+///
+/// # Safety
+/// `p` lo dio este allocator (a Rust o a C), no se liberó antes y nadie lo usa más.
+#[inline(always)]
+pub unsafe fn free(p: *mut u8) {
+    let p = p as usize;
+    match block_at(p) {
+        (s, Some(c), _) => free_small(s, c, p),
+        (s, None, _) => free_large_ptr(s, p),
+    }
+}
+
+/// Los bytes que se pueden usar en el bloque `p`: los de su clase, no los que se pidieron.
+///
+/// # Safety
+/// `p` es un bloque en uso de este allocator.
+pub unsafe fn usable_size(p: *const u8) -> usize {
+    block_at(p as usize).2
+}
+
+/// Cambia el tamaño del bloque `p`, moviéndolo si hace falta. Nulo si no hay lugar, y entonces `p` sigue vivo.
+///
+/// # Safety
+/// `p` es un bloque en uso de este allocator; si el resultado no es nulo, `p` ya no se usa.
+pub unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
+    let (_, c, usable) = block_at(p as usize);
+    let same = match (c, class_for(size, 16)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => size.div_ceil(SPAN) == usable / SPAN,
+        _ => false,
+    };
+    if same {
+        return p;
+    }
+    let q = malloc(size, 16);
+    if !q.is_null() {
+        unsafe {
+            core::ptr::copy_nonoverlapping(p, q, usable.min(size));
+            free(p);
+        }
+    }
+    q
+}
+
+// ── fork ──
+//
+// El hijo sólo tiene el hilo que llamó a `fork`. Si otro hilo tenía un lock, en el hijo no lo suelta nadie y el
+// primer `malloc` que lo pida no vuelve. Por eso quien hace `fork` toma antes todos los locks: así el hijo copia el
+// heap quieto. El orden es el de siempre, dueño y después arena; nadie toma los locks de dos dueños.
+
+/// Antes de `fork`: deja el heap quieto. Después va [`fork_parent`] en el padre y [`fork_child`] en el hijo.
+pub fn fork_prepare() {
+    ready();
+    for o in 0..NOWNERS {
+        lock(&owner(o).lock);
+    }
+    lock(&ARENA_LOCK);
+}
+
+/// Después de `fork`, en el padre (también si falló).
+pub fn fork_parent() {
+    unlock(&ARENA_LOCK);
+    for o in 0..NOWNERS {
+        unlock(&owner(o).lock);
+    }
+}
+
+/// Después de `fork`, en el hijo.
+pub fn fork_child() {
+    // Otro hilo podía estar en una pasada de mantenimiento: en el hijo no existe y nadie bajaría la marca.
+    MAINTAINING.store(0, Relaxed);
+    unlock(&ARENA_LOCK);
+    for o in 0..NOWNERS {
+        let ow = owner(o);
+        ow.queue.reset_after_fork(|p| return_block(o, p));
+        unlock(&ow.lock);
+    }
 }
 
 /// El malloc de Midland como `#[global_allocator]`.
@@ -753,10 +971,10 @@ unsafe impl GlobalAlloc for MidlandAlloc {
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         // Si el tamaño nuevo cae en la misma clase, el bloque sirve tal cual.
-        if let (Some(a), Some(b)) = (class_for(l.size(), l.align()), class_for(n, l.align())) {
-            if a == b {
-                return p;
-            }
+        if let (Some(a), Some(b)) = (class_for(l.size(), l.align()), class_for(n, l.align()))
+            && a == b
+        {
+            return p;
         }
         let nl = unsafe { Layout::from_size_align_unchecked(n, l.align()) };
         let q = unsafe { self.alloc(nl) };
