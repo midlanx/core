@@ -14,7 +14,7 @@ runs:
       run: |
         apt-get update -qq >/dev/null
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null
-        curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/apt.llvm.org.asc
+        curl -fsSL --retry 3 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/apt.llvm.org.asc
         echo "deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" \
           > /etc/apt/sources.list.d/llvm-23.list
         apt-get update -qq >/dev/null
