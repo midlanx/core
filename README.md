@@ -8,6 +8,12 @@
   y uinput, hilos sobre `clone3`, `futex` y `rseq`, y el reloj por el vDSO. Cada fd, mapeo o hilo tiene un dueño
   que lo cierra exactamente una vez.
 - **`alloc`**: el malloc de Midland (antes el repo `midland-alloc`).
+- Una feature por funcionalidad, todas apagadas por omisión:
+  - **`fs`**: `statx`, fechas, nombres temporales, atributos extendidos y recorrer carpetas
+  - **`users`**: los usuarios y grupos del sistema
+  - **`recursive-mutex`**: un mutex que su dueño puede volver a tomar
+  - **`executor`**: correr tareas en varios threads, ya o después de un plazo, y una cola que también espera fds
+  - **`c-abi`**: el malloc, los threads, `fork` y lo de las features prendidas, como funciones `midlanx_*` para C
 - **`rt`**, detrás de la feature `rt`: el `#[global_allocator]` (el malloc de Midland) y el `#[panic_handler]`
   (antes el repo `midland-rt`). Lo prende sólo el binario final, nunca una librería.
 
@@ -25,6 +31,7 @@ Los comandos viven en el `justfile` (`just` los lista), y el CI corre esas misma
 just build                # el crate y las pruebas de tests/
 just malloc-midland-test  # el malloc contra el kernel real, sin libc (pide un kernel >= 6.13)
 just c-abi-test           # las funciones midlanx_* que usa la libc de Midland: memoria, threads y fork
+just features-test        # fs, users, recursive-mutex y executor contra el kernel real
 just malloc-logica        # la lógica pura del malloc con Miri y loom, en el host
 just ci                   # lo que corre el CI en cada PR: formato, clippy, reglas duras, compilar y lo de arriba
 ```

@@ -1,0 +1,16 @@
+[package]
+name = "features"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The features fs, users, recursive-mutex and executor of midlanx-core against the real kernel, without a libc"
+
+[[bin]]
+name = "features"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+midland-uapi.workspace = true
+midlanx-core = { workspace = true, features = ["c-abi", "fs", "users", "recursive-mutex", "executor"] }

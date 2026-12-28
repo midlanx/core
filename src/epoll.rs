@@ -1,7 +1,7 @@
 //! `Epoll`: dueño de un fd de epoll.
 
 use crate::{BorrowedFd, OwnedFd, Result, check};
-use midland_uapi::consts::{ENOSYS, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL};
+use midland_uapi::consts::{ENOSYS, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD};
 use midland_uapi::disponible::EpollPwait2;
 use midland_uapi::types::epoll_event;
 use midland_uapi::{owned, raw};
@@ -27,6 +27,13 @@ impl Epoll {
     pub fn add(&self, fd: BorrowedFd<'_>, events: u32, token: u64) -> Result<()> {
         let mut ev = epoll_event { events, data: token };
         check(unsafe { raw::epoll_ctl(self.fd.as_raw(), EPOLL_CTL_ADD as i32, fd.as_raw(), &mut ev) })?;
+        Ok(())
+    }
+
+    /// Changes the events and the token of an `fd` that is already watched. It also rearms an `EPOLLONESHOT` one.
+    pub fn modify(&self, fd: BorrowedFd<'_>, events: u32, token: u64) -> Result<()> {
+        let mut ev = epoll_event { events, data: token };
+        check(unsafe { raw::epoll_ctl(self.fd.as_raw(), EPOLL_CTL_MOD as i32, fd.as_raw(), &mut ev) })?;
         Ok(())
     }
 

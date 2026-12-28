@@ -3,11 +3,14 @@
 //! el número de syscall, el número de ioctl y el layout de cada struct vienen del kernel; acá se
 //! decide quién es dueño de qué y qué operación vale sobre cada tipo.
 //!
-//! `no_std`. Fuera de [`alloc`] (el malloc de Midland) nada usa heap; [`rt`] (feature `rt`) lo pone como
+//! `no_std`. Fuera de [`alloc`] (el malloc de Midland) sólo usan heap las features `fs`, `users` y `executor`; [`rt`] (feature `rt`) lo pone como
 //! `#[global_allocator]` del binario final, con el `#[panic_handler]`. Los threads ([`thread`]) guardan su closure
 //! en la misma región de `mmap` que su pila y su TLS.
 #![no_std]
 #![feature(thread_local)]
+
+#[cfg(any(feature = "fs", feature = "users", feature = "executor"))]
+extern crate alloc as heap;
 
 pub mod alloc;
 #[cfg(feature = "c-abi")]
@@ -17,9 +20,15 @@ pub mod dma_buf;
 pub mod drm;
 pub mod epoll;
 pub mod event_fd;
+#[cfg(feature = "executor")]
+pub mod executor;
+#[cfg(feature = "fs")]
+pub mod fs;
 pub mod inotify;
 pub mod input;
 pub mod mem;
+#[cfg(feature = "recursive-mutex")]
+pub mod recursive_mutex;
 pub mod rseq;
 #[cfg(feature = "rt")]
 pub mod rt;
@@ -29,6 +38,8 @@ pub mod sync_file;
 pub mod thread;
 pub mod time;
 pub mod uinput;
+#[cfg(feature = "users")]
+pub mod users;
 pub mod vdso;
 
 pub use midland_uapi::fd::{BorrowedFd, Errno, OwnedFd};
@@ -46,15 +57,9 @@ pub(crate) fn check(r: isize) -> Result<usize> {
 /// llega antes de que la syscall vuelva y el volcado apunta al hilo que falló. Si alguien la bloqueó o la atiende
 /// y vuelve, el proceso sale igual, con 134 (128 + SIGABRT).
 pub(crate) fn abort() -> ! {
-    use midland_uapi::{arch, consts::SIGABRT, raw};
-    const NR_TGKILL: usize = 234; // `raw::tgkill` llega con midland-uapi 0.1.0-rc.2
+    use midland_uapi::{consts::SIGABRT, raw};
     unsafe {
-        arch::syscall3(
-            NR_TGKILL,
-            raw::getpid() as usize,
-            raw::gettid() as usize,
-            SIGABRT as usize,
-        );
+        raw::tgkill(raw::getpid() as i32, raw::gettid() as i32, SIGABRT as i32);
         raw::exit_group(134)
     }
 }

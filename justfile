@@ -39,8 +39,8 @@ build-alloc:
     cd "{{root}}/tests/alloc"
     cargo build --release --workspace --locked
     d="$PWD/target/x86_64-unknown-linux-midland/release"
-    just check-estatico "$d/malloc_midland" "$d/alloc_dueno" "$d/c_abi"
-    just check-indefinidos "$d/malloc_midland" "$d/alloc_dueno" "$d/c_abi"
+    just check-estatico "$d/malloc_midland" "$d/alloc_dueno" "$d/c_abi" "$d/features"
+    just check-indefinidos "$d/malloc_midland" "$d/alloc_dueno" "$d/c_abi" "$d/features"
 
 [doc("Que cada binario sea estático: sin intérprete y sin sección dinámica")]
 check-estatico +binarios:
@@ -127,6 +127,22 @@ c-abi-test: build-alloc
     echo "==> kernel $(uname -r) · $(nproc) CPU · carga $(cut -d' ' -f1-3 /proc/loadavg)"
     rc=0; timeout 600 "$b" || rc=$?
     (( rc == 0 )) || { echo "FALLA: c_abi salió $rc" >&2; exit 1; }
+
+# Each feature against the real kernel; again without the futex calls of Linux 6.7, hidden with seccomp; and the walk of
+# this repository against `find`.
+[doc("The features fs, users, recursive-mutex and executor, without a libc and against the real kernel")]
+features-test: build-alloc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{root}}"
+    b=tests/alloc/target/x86_64-unknown-linux-midland/release/features
+    echo "==> kernel $(uname -r) · $(nproc) CPU · load $(cut -d' ' -f1-3 /proc/loadavg)"
+    mkdir -p build
+    d=$(mktemp -d -p build); trap 'rm -rf "$d"' EXIT
+    timeout 300 "$b" "$d"
+    timeout 300 "$b" "$d" old
+    cmp <("$b" src walk | sort) <(find src | sort)
+    echo "ok    walk visits the same as find"
 
 # El reloj del mantenimiento del malloc (CLOCK_MONOTONIC_COARSE) va por el vDSO: malloc_midland no hace ninguna
 # syscall clock_gettime (228). Antes del vDSO eran 3302 (bpftrace, 2026-12-01). SKIP sin el grupo midland-perf.
@@ -445,7 +461,7 @@ ci:
     #!/usr/bin/env bash
     set -uo pipefail
     {{_pasos_fn}}
-    for r in fmt-check clippy check build malloc-midland-test c-abi-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
+    for r in fmt-check clippy check build malloc-midland-test c-abi-test features-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
     resumen
 
 [doc("Todo: lo del CI, las pruebas enlazadas con la libc de Midland y los controles con bpftrace (build/suite.txt)")]
@@ -457,7 +473,7 @@ suite:
     exec > >(tee build/suite.txt) 2>&1
     {{_pasos_fn}}
     echo "# just suite, $(date -Is), HEAD $(git rev-parse --short HEAD)"
-    for r in fmt-check clippy check build malloc-midland-test malloc-reloj-test c-abi-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
+    for r in fmt-check clippy check build malloc-midland-test malloc-reloj-test c-abi-test features-test alloc-dueno-test malloc-logica; do paso "$r" just "$r"; done
     for n in input_decode input_uinput input_probe kms_types_mem kms_types_card0 event_loop seqpacket; do
       paso "rust-input-test $n" just rust-input-test "$n"
     done

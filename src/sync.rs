@@ -10,39 +10,62 @@ use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU32, Ordering};
 use midland_uapi::consts::{
-    CLOCK_MONOTONIC, EAGAIN, EINTR, EINVAL, ETIMEDOUT, FUTEX_PRIVATE_FLAG, FUTEX_WAIT, FUTEX_WAKE, FUTEX2_PRIVATE,
-    FUTEX2_SIZE_U32,
+    CLOCK_MONOTONIC, EAGAIN, EINTR, EINVAL, ENOSYS, ETIMEDOUT, FUTEX_BITSET_MATCH_ANY, FUTEX_PRIVATE_FLAG,
+    FUTEX_WAIT_BITSET, FUTEX_WAKE, FUTEX2_PRIVATE, FUTEX2_SIZE_U32,
 };
 use midland_uapi::raw;
 use midland_uapi::types::{__kernel_timespec, futex_waitv};
 
+const FUTEX2: u32 = FUTEX2_SIZE_U32 | FUTEX2_PRIVATE;
+const ANY: u64 = FUTEX_BITSET_MATCH_ANY as u64;
+
 /// Duerme mientras `*word == expected` (privado al proceso). Vuelve al despertar, si el valor ya
 /// no era `expected`, o por una señal: quien llama vuelve a mirar su condición.
 pub fn futex_wait(word: &AtomicU32, expected: u32) {
-    unsafe {
-        raw::futex(
-            word.as_ptr(),
-            (FUTEX_WAIT | FUTEX_PRIVATE_FLAG) as i32,
-            expected,
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            0,
-        );
+    let _ = futex_wait_until(word, expected, None);
+}
+
+/// Like [`futex_wait`], until `deadline_ns` of `CLOCK_MONOTONIC`. `ETIMEDOUT` if it passed; every other reason to
+/// wake up is `Ok`.
+pub fn futex_wait_until(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) -> Result<()> {
+    let mut ts = __kernel_timespec { tv_sec: 0, tv_nsec: 0 };
+    let ts = deadline_ns.map_or(core::ptr::null_mut(), |ns| {
+        ts.tv_sec = (ns / 1_000_000_000) as i64;
+        ts.tv_nsec = (ns % 1_000_000_000) as i64;
+        &raw mut ts
+    });
+    let clock = CLOCK_MONOTONIC as i32;
+    #[allow(deprecated)] // Linux 6.7. Before that, ENOSYS and the old call: no probe to pay or to keep.
+    let mut r = unsafe { raw::futex_wait(word.as_ptr().cast(), expected as u64, ANY, FUTEX2, ts, clock) };
+    if r == -(ENOSYS as isize) {
+        let op = (FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG) as i32; // Its deadline is also absolute.
+        r = unsafe {
+            raw::futex(
+                word.as_ptr(),
+                op,
+                expected,
+                ts,
+                core::ptr::null_mut(),
+                FUTEX_BITSET_MATCH_ANY,
+            )
+        };
+    }
+    if r == -(ETIMEDOUT as isize) {
+        Err(errno(ETIMEDOUT))
+    } else {
+        Ok(())
     }
 }
 
 /// Despierta hasta `n` threads dormidos en `word`. Devuelve cuántos despertó.
 pub fn futex_wake(word: &AtomicU32, n: u32) -> usize {
-    let r = unsafe {
-        raw::futex(
-            word.as_ptr(),
-            (FUTEX_WAKE | FUTEX_PRIVATE_FLAG) as i32,
-            n,
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            0,
-        )
-    };
+    let n = n.min(i32::MAX as u32);
+    #[allow(deprecated)] // As in `futex_wait_until`.
+    let mut r = unsafe { raw::futex_wake(word.as_ptr().cast(), ANY, n as i32, FUTEX2) };
+    if r == -(ENOSYS as isize) {
+        let op = (FUTEX_WAKE | FUTEX_PRIVATE_FLAG) as i32;
+        r = unsafe { raw::futex(word.as_ptr(), op, n, core::ptr::null(), core::ptr::null_mut(), 0) };
+    }
     if r < 0 { 0 } else { r as usize }
 }
 
